@@ -1,0 +1,98 @@
+# 检测与推理相关配置
+# 该版本中不再给出input_size参数，实际调用的模型尺寸自动切换
+detector:
+  model_path_640: "../weights/best_640.onnx"            # YOLO检测模型文件路径，用于猪只目标检测
+  model_path_1280: "../weights/best_1280.onnx"          # YOLO检测模型文件路径，用于猪只目标检测
+  classes_path: "./classes.txt"                         # 类别名称文件路径，包含检测目标的类别名称
+  conf_thr: 0.6                                         # 检测置信度阈值，只有置信度大于此值的检测结果才会被保留
+
+# 显示窗口配置
+# 控制显示窗口的最大尺寸，同时也会影响输出视频的分辨率上限
+display:
+  max_width: 1280                                       # 显示窗口的最大宽度（像素）
+  max_height: 720                                       # 显示窗口的最大高度（像素）
+  text_color: [0, 255, 0]                               # 文本显示颜色（BGR格式），此处为绿色
+
+# 目标跟踪器参数
+# 控制多目标跟踪算法的行为和性能
+tracker:
+  iou_weight: 0.8                                       # IoU（交并比）在跟踪匹配中的权重系数
+  dist_weight: 0.2                                      # 中心点距离在跟踪匹配中的权重系数
+  iou_assign_thresh: 0.5                                # IoU匹配阈值，用于判断是否为同一目标
+  max_missing_frames: 25                                # 目标最大丢失帧数，超过此值将认为目标消失
+  smooth_alpha: 0.8                                     # 轨迹平滑系数，控制轨迹预测的平滑程度
+  min_new_track_score: 0.6                              # 新目标最小置信度分数，低于此值的检测结果不会被初始化为新目标
+  overlap_objects_update_threshold: 50                  # 重叠目标更新阈值，累积更新次数>该阈值的目标将被尽可能地强制更新
+
+# 目标过滤器参数 
+# 用于过滤和筛选检测到的目标
+filter:
+  min_center_dist: 15                                   # 目标中心点最小间距，用于去重处理（像素）
+  max_area_factor: 10.0                                 # 目标最大面积因子，超过此值的检测结果将被过滤
+  max_allowed_area_overlap_center_factor: 0.90          # 不同目标允许的最大重叠因子
+  nms_iou_thresh: 0.5                                   # 非极大值抑制（NMS）的IoU阈值，用于合并重叠检测框
+  overlap_objects_filter_threshold: 25                  # 重叠目标过滤阈值，被其它框覆盖，而且被更新次数<=该阈值的目标将被过滤
+
+# 参考线设置
+# 定义画面中用于计数判断的参考线，两个点确定一条直线
+ref_line:
+  point_a: [618, 766]                                   # 参考线起点坐标（x, y）
+  point_b: [1720, 720]                                  # 参考线终点坐标（x, y）
+  positive_cross_direction: null                        # 正向通过方向(此参数只能填'1'或'-1'或'null',null表示第一次穿过方向认为是正方向)
+# 正向和反向的判定逻辑: 设从参考点point_a指向point_b的向量为参考向量V_ref, 它将整个图像空间分为左右两部分
+# 当positive_cross_direction为1时，表示从V_ref的右侧到左侧为正方向
+# 当positive_cross_direction为-1时，表示从V_ref的左侧到右侧为正方向
+
+# 输入源配置
+# 控制视频输入来源，支持本地文件和远程视频流
+input:
+  type: "file"                                          # 输入类型："file"（本地文件）或"rtsp"（远程视频流）
+  path: "/home/kangdong/视频1.mp4"                       # 输入类型为"file"时在此处填写输入文件路径  
+
+# RTSP流读取器配置
+# 当input.type设置为"rtsp"时，此部分配置用于控制视频流读取行为
+rtsp_reader:
+  queue_size: 300                                       # 视频帧缓冲队列大小，控制内存使用和处理延迟的平衡
+  max_retries: 5                                        # 最大重连次数限制
+  channel: 1                                            # 摄像头通道号（海康威视SDK参数）
+  stream_type: 1                                        # 码流类型：0（主码流）或1（子码流）
+  log_file: "hikvision_client.log"                      # 日志文件路径
+  log_level: logging.INFO                               # 日志级别，DEBUG为详细输出，INFO为一般输出，WARNING为警告，ERROR为错误
+  lib_base_dir: "./lib/linux"                           # 海康威视SDK动态链接库目录路径
+
+# 海康威视摄像头登录配置
+# 用于连接和控制海康威视网络摄像头
+login:
+    ip: "58.63.33.174"                                  # 摄像头IP地址
+    port: 92                                            # 摄像头服务端口号
+    username: "admin1"                                  # 摄像头登录用户名
+    password: "Dt123!!!"                                # 摄像头登录密码
+
+# 流读取超时配置
+# 控制视频流读取的超时行为
+stream:
+  read_timeout: 3.0                                     # 单次读取操作的超时时间（秒）
+
+OCR_detector:
+  text_detection_model_dir: "../paddle_digits_recognition_models/PP-OCRv5_server_det"        # OCR模型文件路径
+  text_recognition_model_dir: "../paddle_digits_recognition_models/en_PP-OCRv5_mobile_rec"   # OCR模型文件路径
+  crop_region: [760, 69, 271, 72]                                                            # OCR裁剪区域
+
+# 输出配置
+# 控制检测结果和视频的输出设置
+output:
+  output_dir: "../output_segments"                      # 输出目录路径，用于保存检测结果和分段视频
+  segment_seconds: 3600                                 # 视频分段时长（秒），每3600秒（1小时）生成一个分段文件
+  fps: 25.0                                             # 输出视频的默认帧率,代码中作为一个参考值,实际帧率根据输入流接口确定
+
+# 日志系统配置
+# 控制程序运行日志的保存和管理
+logging:
+  save_interval_frames: 100                             # 每处理多少帧保存一次当前帧识别的计数值
+  csv_save_folder: "../csv_logs"                        # CSV格式日志文件的保存目录
+  max_rows_per_file: 1000                               # 每个CSV日志文件的最大行数限制
+  status_update_interval: 1                             # 每处理几帧更新一次时间   
+  display_window: False                                 # 是否显示输出窗口
+  frame_snapshot_save_interval: 750                     # 帧快照保存间隔(按帧计算)
+  snapshot_save_dir: "../snapshots"                     # 快照保存目录
+  snapshot_filename_base: ""                            # 快照保存文件名前缀

@@ -1,0 +1,10 @@
+*.mp4
+*.avi
+*.onnx
+*.engine
+*.log
+snapshots/
+output_segments/
+csv_logs/
+__pycache__/
+*.pyc
