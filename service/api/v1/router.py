@@ -1,0 +1,24 @@
+# -*- coding: utf-8 -*-
+"""
+API v1路由聚合器
+整合所有v1版本的API端点
+"""
+
+from fastapi import APIRouter
+
+from .endpoints import health, video
+
+# 创建v1路由器
+api_router = APIRouter()
+
+# 包含各个模块的路由
+api_router.include_router(
+    health.router,
+    tags=["Health"]
+)
+
+api_router.include_router(
+    video.router,
+    prefix="/video",
+    tags=["Video"]
+)

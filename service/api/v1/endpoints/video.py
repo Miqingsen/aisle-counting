@@ -1,0 +1,253 @@
+# -*- coding: utf-8 -*-
+"""
+视频流处理端点
+提供WebSocket视频流处理接口
+"""
+
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent.parent))
+
+import asyncio
+import json
+from typing import Dict
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi.responses import JSONResponse
+
+from service.core.logger import get_logger
+from service.core.exceptions import WebSocketException
+from service.schemas.video import WebSocketMessage, CountingStats
+from service.services.video_service import VideoProcessingService
+
+router = APIRouter()
+logger = get_logger("video_endpoint")
+
+# 存储活动的WebSocket连接
+active_connections: Dict[str, WebSocket] = {}
+
+
+@router.websocket("/ws/video/{stream_id}")
+async def video_stream_websocket(websocket: WebSocket, stream_id: str):
+    """
+    WebSocket视频流处理端点
+    
+    接收远程平台的视频流，进行点数处理后返回处理后的视频流
+    
+    Args:
+        websocket: WebSocket连接
+        stream_id: 视频流ID
+    """
+    await websocket.accept()
+    logger.info(f"WebSocket连接建立: stream_id={stream_id}")
+    
+    # 存储连接
+    active_connections[stream_id] = websocket
+    
+    # 创建视频处理服务实例
+    video_service = VideoProcessingService(stream_id)
+    
+    try:
+        # 发送连接成功消息
+        message = WebSocketMessage(
+            type="connected",
+            data={"stream_id": stream_id, "message": "连接成功，准备接收视频流"}
+        )
+        await websocket.send_json(
+            message.model_dump(mode='json')
+        )
+        
+        # 主消息循环
+        while True:
+            try:
+                # 接收消息
+                message = await websocket.receive()
+                
+                # 检查连接状态
+                if message.get("type") == "websocket.disconnect":
+                    logger.info(f"收到断开连接消息: stream_id={stream_id}")
+                    break
+                
+                # 处理不同类型的消息
+                if "text" in message:
+                    # 文本消息（控制命令）
+                    data = json.loads(message["text"])
+                    await handle_control_message(websocket, stream_id, data, video_service)
+                
+                elif "bytes" in message:
+                    # 二进制消息（视频帧数据）
+                    frame_data = message["bytes"]
+                    await handle_video_frame(websocket, stream_id, frame_data, video_service)
+                
+            except json.JSONDecodeError as e:
+                logger.error(f"JSON解析错误: {e}")
+                try:
+                    await send_error_message(websocket, "JSON格式错误", str(e))
+                except:
+                    logger.error("发送错误消息失败，连接可能已断开")
+                    break
+            
+            except WebSocketDisconnect:
+                logger.info(f"WebSocket连接在消息循环中断开: stream_id={stream_id}")
+                break
+            
+            except Exception as e:
+                logger.error(f"处理消息时发生错误: {e}", exc_info=True)
+                try:
+                    await send_error_message(websocket, "处理消息失败", str(e))
+                except:
+                    logger.error("发送错误消息失败，连接可能已断开")
+                    break
+                # 继续处理下一条消息（如果连接仍然存活）
+    
+    except WebSocketDisconnect:
+        logger.info(f"WebSocket连接断开: stream_id={stream_id}")
+    
+    except Exception as e:
+        logger.error(f"WebSocket处理异常: {e}", exc_info=True)
+        try:
+            await send_error_message(websocket, "服务器错误", str(e))
+        except:
+            pass
+    
+    finally:
+        # 清理资源
+        if stream_id in active_connections:
+            del active_connections[stream_id]
+        
+        await video_service.cleanup()
+        logger.info(f"资源清理完成: stream_id={stream_id}")
+
+
+async def handle_control_message(
+    websocket: WebSocket,
+    stream_id: str,
+    data: dict,
+    video_service: VideoProcessingService
+):
+    """
+    处理控制消息
+    
+    Args:
+        websocket: WebSocket连接
+        stream_id: 视频流ID
+        data: 消息数据
+        video_service: 视频处理服务
+    """
+    msg_type = data.get("type")
+    logger.debug(f"收到控制消息: stream_id={stream_id}, type={msg_type}")
+    
+    try:
+        if msg_type == "start":
+            # 开始处理视频流
+            config = data.get("config", {})
+            await video_service.start(config)
+            message = WebSocketMessage(
+                type="status",
+                data={"status": "started", "message": "视频流处理已开始"}
+            )
+            await websocket.send_json(message.model_dump(mode='json'))
+        
+        elif msg_type == "stop":
+            # 停止处理视频流
+            await video_service.stop()
+            message = WebSocketMessage(
+                type="status",
+                data={"status": "stopped", "message": "视频流处理已停止"}
+            )
+            await websocket.send_json(message.model_dump(mode='json'))
+        
+        elif msg_type == "get_stats":
+            # 获取统计信息
+            stats = await video_service.get_stats()
+            message = WebSocketMessage(
+                type="stats",
+                data=stats.model_dump(mode='json') if stats else {}
+            )
+            await websocket.send_json(message.model_dump(mode='json'))
+        
+        elif msg_type == "heartbeat":
+            # 心跳响应
+            message = WebSocketMessage(type="heartbeat", data={})
+            await websocket.send_json(message.model_dump(mode='json'))
+        
+        else:
+            logger.warning(f"未知的消息类型: {msg_type}")
+            await send_error_message(websocket, "未知的消息类型", f"type={msg_type}")
+    
+    except Exception as e:
+        logger.error(f"处理控制消息失败: {e}", exc_info=True)
+        raise  # 重新抛出异常，让上层处理
+
+
+async def handle_video_frame(
+    websocket: WebSocket,
+    stream_id: str,
+    frame_data: bytes,
+    video_service: VideoProcessingService
+):
+    """
+    处理视频帧数据
+    
+    Args:
+        websocket: WebSocket连接
+        stream_id: 视频流ID
+        frame_data: 视频帧数据（字节流）
+        video_service: 视频处理服务
+    """
+    try:
+        # 处理视频帧并获取处理后的帧
+        processed_frame, stats = await video_service.process_frame(frame_data)
+        
+        # 发送处理后的视频帧
+        if processed_frame is not None:
+            await websocket.send_bytes(processed_frame)
+        
+        # 定期发送统计信息（每30帧发送一次）
+        if stats and stats.frame_count % 30 == 0:
+            message = WebSocketMessage(
+                type="stats",
+                data=stats.model_dump(mode='json')
+            )
+            await websocket.send_json(message.model_dump(mode='json'))
+    
+    except Exception as e:
+        logger.error(f"处理视频帧失败: {e}", exc_info=True)
+        raise
+
+
+async def send_error_message(websocket: WebSocket, message: str, details: str):
+    """
+    发送错误消息
+    
+    Args:
+        websocket: WebSocket连接
+        message: 错误消息
+        details: 错误详情
+    """
+    try:
+        msg = WebSocketMessage(
+            type="error",
+            data={"message": message, "details": details}
+        )
+        await websocket.send_json(msg.model_dump(mode='json'))
+    except Exception as e:
+        logger.error(f"发送错误消息失败: {e}")
+
+
+@router.get(
+    "/streams/active",
+    summary="获取活动连接",
+    description="获取当前所有活动的视频流连接",
+    tags=["Video"]
+)
+async def get_active_streams():
+    """
+    获取活动的视频流连接列表
+    """
+    return {
+        "success": True,
+        "data": {
+            "active_streams": list(active_connections.keys()),
+            "total_count": len(active_connections)
+        }
+    }

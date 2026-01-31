@@ -1,0 +1,115 @@
+# -*- coding: utf-8 -*-
+"""
+配置管理模块
+使用Pydantic进行配置验证和环境变量管理
+"""
+
+import os
+from pathlib import Path
+from typing import List, Optional
+from pydantic_settings import BaseSettings
+from pydantic import Field
+
+
+class Settings(BaseSettings):
+    """应用配置类"""
+    
+    # ==================== 基础配置 ====================
+    APP_NAME: str = "过道点数服务API"
+    APP_VERSION: str = "1.0.0"
+    DEBUG: bool = Field(default=False, description="调试模式")
+    
+    # ==================== 服务器配置 ====================
+    HOST: str = Field(default="0.0.0.0", description="服务器监听地址")
+    PORT: int = Field(default=8000, description="服务器端口")
+    WORKERS: int = Field(default=1, description="工作进程数")
+    
+    # ==================== CORS配置 ====================
+    CORS_ORIGINS: List[str] = Field(
+        default=["*"],
+        description="允许的跨域来源"
+    )
+    CORS_CREDENTIALS: bool = Field(default=True, description="允许携带凭证")
+    CORS_METHODS: List[str] = Field(default=["*"], description="允许的HTTP方法")
+    CORS_HEADERS: List[str] = Field(default=["*"], description="允许的HTTP头")
+    
+    # ==================== WebSocket配置 ====================
+    WS_HEARTBEAT_INTERVAL: int = Field(default=30, description="心跳间隔(秒)")
+    WS_MESSAGE_QUEUE_SIZE: int = Field(default=100, description="消息队列大小")
+    WS_MAX_CONNECTIONS: int = Field(default=50, description="最大连接数")
+    
+    # ==================== 视频处理配置 ====================
+    VIDEO_FRAME_QUEUE_SIZE: int = Field(default=300, description="视频帧队列大小")
+    VIDEO_MAX_FPS: int = Field(default=30, description="最大处理帧率")
+    VIDEO_BUFFER_SIZE: int = Field(default=4096, description="视频缓冲区大小")
+    
+    # ==================== 检测器配置 ====================
+    DETECTOR_CONFIG_PATH: str = Field(
+        default="deliverable_pack/Linux/code/properties.yaml",
+        description="检测器配置文件路径"
+    )
+    MODEL_PATH_640: str = Field(
+        default="deliverable_pack/Linux/weights/best_640.onnx",
+        description="YOLO 640模型路径"
+    )
+    MODEL_PATH_1280: str = Field(
+        default="deliverable_pack/Linux/weights/best_1280.onnx",
+        description="YOLO 1280模型路径"
+    )
+    CLASSES_PATH: str = Field(
+        default="deliverable_pack/Linux/code/classes.txt",
+        description="类别文件路径"
+    )
+    
+    # ==================== 日志配置 ====================
+    LOG_LEVEL: str = Field(default="INFO", description="日志级别")
+    LOG_DIR: str = Field(default="service/logs", description="日志目录")
+    LOG_FILE_MAX_BYTES: int = Field(default=10485760, description="单个日志文件最大大小(10MB)")
+    LOG_FILE_BACKUP_COUNT: int = Field(default=5, description="日志文件备份数量")
+    
+    # ==================== 输出配置 ====================
+    OUTPUT_DIR: str = Field(default="service/output", description="输出目录")
+    SNAPSHOT_DIR: str = Field(default="service/snapshots", description="快照目录")
+    CSV_LOG_DIR: str = Field(default="service/csv_logs", description="CSV日志目录")
+    
+    # ==================== 路径配置 ====================
+    @property
+    def BASE_DIR(self) -> Path:
+        """项目根目录"""
+        return Path(__file__).resolve().parent.parent.parent
+    
+    @property
+    def SERVICE_DIR(self) -> Path:
+        """服务目录"""
+        return self.BASE_DIR / "service"
+    
+    @property
+    def DELIVERABLE_DIR(self) -> Path:
+        """交付包目录"""
+        return self.BASE_DIR / "deliverable_pack"
+    
+    @property
+    def CODE_DIR(self) -> Path:
+        """代码目录"""
+        return self.DELIVERABLE_DIR / "Linux" / "code"
+    
+    def get_absolute_path(self, relative_path: str) -> Path:
+        """获取绝对路径"""
+        path = Path(relative_path)
+        if path.is_absolute():
+            return path
+        return self.BASE_DIR / relative_path
+    
+    class Config:
+        env_file = ".env"
+        env_file_encoding = "utf-8"
+        case_sensitive = True
+
+
+# 创建全局配置实例
+settings = Settings()
+
+# 确保必要的目录存在
+for directory in [settings.LOG_DIR, settings.OUTPUT_DIR, 
+                  settings.SNAPSHOT_DIR, settings.CSV_LOG_DIR]:
+    os.makedirs(settings.get_absolute_path(directory), exist_ok=True)

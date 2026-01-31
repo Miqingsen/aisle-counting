@@ -1,0 +1,147 @@
+# -*- coding: utf-8 -*-
+"""
+过道点数服务API应用入口
+基于FastAPI构建的WebSocket视频流处理服务
+"""
+
+import sys
+from pathlib import Path
+
+# 添加项目根目录到Python路径
+service_dir = Path(__file__).resolve().parent
+project_root = service_dir.parent
+sys.path.insert(0, str(project_root))
+
+from fastapi import FastAPI, status
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from contextlib import asynccontextmanager
+
+from service.core.config import settings
+from service.core.logger import get_logger
+from service.core.exceptions import ServiceException
+from service.api.v1.router import api_router
+
+logger = get_logger("app")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """应用生命周期管理"""
+    # 启动时执行
+    logger.info("="*60)
+    logger.info(f"启动 {settings.APP_NAME} v{settings.APP_VERSION}")
+    logger.info(f"服务地址: http://{settings.HOST}:{settings.PORT}")
+    logger.info(f"API文档: http://{settings.HOST}:{settings.PORT}/docs")
+    logger.info(f"调试模式: {settings.DEBUG}")
+    logger.info("="*60)
+    
+    yield
+    
+    # 关闭时执行
+    logger.info("正在关闭服务...")
+    logger.info("服务已关闭")
+
+
+# 创建FastAPI应用实例
+app = FastAPI(
+    title=settings.APP_NAME,
+    version=settings.APP_VERSION,
+    description="""
+    ## 过道点数服务API
+    
+    提供基于WebSocket的实时视频流处理和点数服务
+    
+    ### 主要功能
+    
+    - 🎥 **WebSocket视频流处理**: 接收视频流，进行目标检测和跟踪
+    - 📊 **实时统计**: 提供实时的过道点数统计信息
+    - 🔄 **双向通信**: 接收原始视频流，返回处理后的视频流
+    - 📡 **心跳保活**: 支持WebSocket心跳机制
+    
+    ### 使用流程
+    
+    1. 建立WebSocket连接: `ws://host:port/api/v1/video/ws/video/{stream_id}`
+    2. 发送start控制消息启动处理
+    3. 发送视频帧数据（二进制）
+    4. 接收处理后的视频帧和统计信息
+    5. 发送stop控制消息停止处理
+    """,
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+    lifespan=lifespan
+)
+
+# 配置CORS中间件
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.CORS_ORIGINS,
+    allow_credentials=settings.CORS_CREDENTIALS,
+    allow_methods=settings.CORS_METHODS,
+    allow_headers=settings.CORS_HEADERS,
+)
+
+
+# 全局异常处理器
+@app.exception_handler(ServiceException)
+async def service_exception_handler(request, exc: ServiceException):
+    """服务异常处理器"""
+    logger.error(f"服务异常: {exc.message}", exc_info=True)
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "success": False,
+            "message": exc.message,
+            "code": exc.code,
+            "details": exc.details
+        }
+    )
+
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request, exc: Exception):
+    """全局异常处理器"""
+    logger.error(f"未处理的异常: {str(exc)}", exc_info=True)
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "success": False,
+            "message": "服务器内部错误",
+            "code": "INTERNAL_SERVER_ERROR",
+            "details": {"error": str(exc)} if settings.DEBUG else {}
+        }
+    )
+
+
+# 根路径
+@app.get("/", tags=["Root"])
+async def root():
+    """根路径"""
+    return {
+        "app_name": settings.APP_NAME,
+        "version": settings.APP_VERSION,
+        "status": "running",
+        "docs_url": "/docs",
+        "health_check": "/api/v1/health"
+    }
+
+
+# 包含API路由
+app.include_router(
+    api_router,
+    prefix="/api/v1"
+)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    
+    uvicorn.run(
+        "app:app",
+        host=settings.HOST,
+        port=settings.PORT,
+        workers=settings.WORKERS,
+        reload=settings.DEBUG,
+        log_level=settings.LOG_LEVEL.lower()
+    )
