@@ -1,10 +1,67 @@
+# 服务运行时生成的文件和目录
+service/logs/
+service/output/
+service/snapshots/
+service/csv_logs/
+service/__pycache__/
+service/**/__pycache__/
+service/**/*.pyc
+
+# 根目录的输出（如果有的话）
+/logs/
+/output/
+/snapshots/
+/csv_logs/
+
+# 视频和模型文件
 *.mp4
 *.avi
 *.onnx
 *.engine
 *.log
-snapshots/
-output_segments/
-csv_logs/
+
+# Python
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+
+# 环境配置
+.env
+.venv
+venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 忽略项目中 任何位置 的 snapshots 文件夹
+**/snapshots/
+
+# 忽略项目中 任何位置 的 csv_logs 文件夹
+**/csv_logs/
+
+# 忽略项目中 任何位置 的 logs 文件夹
+**/logs/
+**/output/
+
+# 视频和模型文件 (保持不变)
+*.mp4
+*.avi
+*.onnx
+*.engine
+*.log
