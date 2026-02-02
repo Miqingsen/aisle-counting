@@ -29,12 +29,12 @@ class HikvisionWebSocketClient:
     
     def __init__(self, 
                  # 海康威视摄像头配置
-                 camera_ip="58.63.33.174",
-                 camera_port=92,
-                 camera_username="admin1",
-                 camera_password="Dt123!!!",
+                 camera_ip="192.168.3.55",
+                 camera_port=8000,
+                 camera_username="admin",
+                 camera_password="Dt114477!",
                  camera_channel=1,
-                 camera_stream_type=1,  # 0=主码流, 1=子码流
+                 camera_stream_type=0,  # 0=主码流, 1=子码流
                  # WebSocket API配置
                  api_host="localhost",
                  api_port=8000,
@@ -381,7 +381,7 @@ def main():
     camera_port = 8000
     camera_username = 'admin'
     camera_password = 'Dt114477!'
-    camera_channel = 0
+    camera_channel = 1  # 海康威视通道从1开始
     camera_stream_type = 0  # 0=主码流, 1=子码流
     
     print(f"   - 摄像头IP: {camera_ip}")
@@ -392,7 +392,7 @@ def main():
     
     # 测试配置
     test_duration = 30
-    display_video = True
+    display_video = False  # 服务器环境下禁用视频显示
     
     # 用户确认
     print()

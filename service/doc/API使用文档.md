@@ -1,9 +1,5 @@
 # 🚀 过道点数服务 API 使用文档
 
-**版本**: v1.0.0  
-**更新日期**: 2026-01-31
-
----
 
 ## 📋 目录
 
@@ -43,43 +39,6 @@ API服务 (FastAPI)
 
 ---
 
-## 快速开始
-
-### 1. 启动服务
-
-```bash
-cd /home/kangdong/number-of-aisle-points
-python run.py
-```
-
-服务将在 `http://localhost:8000` 启动
-
-### 2. 验证服务
-
-```bash
-# 健康检查
-curl http://localhost:8000/api/v1/health
-
-# 查看API文档
-浏览器打开: http://localhost:8000/docs
-```
-
-### 3. 连接WebSocket
-
-```python
-import websockets
-import asyncio
-
-async def connect():
-    uri = "ws://localhost:8000/api/v1/video/ws/video/my_stream"
-    async with websockets.connect(uri) as ws:
-        msg = await ws.recv()
-        print(msg)  # 连接成功消息
-
-asyncio.run(connect())
-```
-
----
 
 ## API端点
 
@@ -436,260 +395,9 @@ if data['type'] == 'error':
     # 根据错误类型决定是否重试
 ```
 
----
-
-## 客户端示例
-
-### Python完整示例
-
-```python
-import asyncio
-import websockets
-import cv2
-import json
-import numpy as np
-
-async def video_stream_client():
-    uri = "ws://localhost:8000/api/v1/video/ws/video/test_camera"
-    
-    async with websockets.connect(uri) as ws:
-        # 1. 接收连接确认
-        msg = await ws.recv()
-        print(json.loads(msg))
-        
-        # 2. 启动处理
-        await ws.send(json.dumps({"type": "start"}))
-        msg = await ws.recv()
-        print(json.loads(msg))
-        
-        # 3. 打开视频源
-        cap = cv2.VideoCapture("video.mp4")
-        
-        # 4. 发送视频流
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
-                break
-            
-            # 编码并发送
-            success, buffer = cv2.imencode('.jpg', frame, 
-                                          [cv2.IMWRITE_JPEG_QUALITY, 85])
-            if success:
-                await ws.send(buffer.tobytes())
-            
-            # 接收处理后的帧
-            try:
-                response = await asyncio.wait_for(ws.recv(), timeout=1.0)
-                
-                if isinstance(response, bytes):
-                    # 处理后的视频帧
-                    nparr = np.frombuffer(response, np.uint8)
-                    processed_frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-                    cv2.imshow("Processed", processed_frame)
-                    
-                    if cv2.waitKey(1) & 0xFF == ord('q'):
-                        break
-                else:
-                    # JSON消息（统计等）
-                    data = json.loads(response)
-                    if data['type'] == 'stats':
-                        print(f"统计: {data['data']}")
-                        
-            except asyncio.TimeoutError:
-                continue
-        
-        # 5. 停止处理
-        await ws.send(json.dumps({"type": "stop"}))
-        msg = await ws.recv()
-        print(json.loads(msg))
-        
-        cap.release()
-        cv2.destroyAllWindows()
-
-# 运行
-asyncio.run(video_stream_client())
-```
-
-### Java完整示例
-
-```java
-import org.java_websocket.client.WebSocketClient;
-import org.java_websocket.handshake.ServerHandshake;
-import org.json.JSONObject;
-import javax.imageio.ImageIO;
-import java.awt.image.BufferedImage;
-import java.io.*;
-import java.net.URI;
-import java.nio.ByteBuffer;
-
-public class VideoStreamClient extends WebSocketClient {
-    
-    public VideoStreamClient(URI serverUri) {
-        super(serverUri);
-    }
-    
-    @Override
-    public void onOpen(ServerHandshake handshakedata) {
-        System.out.println("连接成功");
-        
-        // 启动处理
-        JSONObject startMsg = new JSONObject();
-        startMsg.put("type", "start");
-        send(startMsg.toString());
-    }
-    
-    @Override
-    public void onMessage(String message) {
-        // 处理JSON消息
-        try {
-            JSONObject data = new JSONObject(message);
-            String type = data.getString("type");
-            
-            switch (type) {
-                case "connected":
-                    System.out.println("已连接: " + data.getJSONObject("data").getString("message"));
-                    break;
-                case "status":
-                    System.out.println("状态: " + data.getJSONObject("data").getString("message"));
-                    break;
-                case "stats":
-                    JSONObject stats = data.getJSONObject("data");
-                    System.out.println("正向: " + stats.getInt("forward_count") + 
-                                     ", 反向: " + stats.getInt("backward_count") +
-                                     ", 净数: " + stats.getInt("net_count"));
-                    break;
-                case "error":
-                    System.err.println("错误: " + data.getJSONObject("data").getString("message"));
-                    break;
-            }
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-    
-    @Override
-    public void onMessage(ByteBuffer bytes) {
-        // 处理二进制消息（处理后的视频帧）
-        try {
-            byte[] imageBytes = new byte[bytes.remaining()];
-            bytes.get(imageBytes);
-            
-            ByteArrayInputStream bais = new ByteArrayInputStream(imageBytes);
-            BufferedImage frame = ImageIO.read(bais);
-            
-            // 显示或保存帧
-            displayFrame(frame);
-            
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-    
-    @Override
-    public void onClose(int code, String reason, boolean remote) {
-        System.out.println("连接关闭: " + reason);
-    }
-    
-    @Override
-    public void onError(Exception ex) {
-        System.err.println("错误: " + ex.getMessage());
-    }
-    
-    // 发送视频帧
-    public void sendFrame(BufferedImage frame) {
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            ImageIO.write(frame, "jpg", baos);
-            byte[] imageBytes = baos.toByteArray();
-            send(imageBytes);
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
-    }
-    
-    // 停止处理
-    public void stopProcessing() {
-        JSONObject stopMsg = new JSONObject();
-        stopMsg.put("type", "stop");
-        send(stopMsg.toString());
-    }
-    
-    private void displayFrame(BufferedImage frame) {
-        // 实现显示逻辑
-    }
-    
-    public static void main(String[] args) throws Exception {
-        URI uri = new URI("ws://localhost:8000/api/v1/video/ws/video/camera_001");
-        VideoStreamClient client = new VideoStreamClient(uri);
-        client.connect();
-        
-        // 等待连接
-        Thread.sleep(1000);
-        
-        // 发送视频帧...
-        // （从摄像头或视频文件获取帧并发送）
-        
-        // 停止
-        client.stopProcessing();
-        Thread.sleep(1000);
-        client.close();
-    }
-}
-```
 
 ---
 
-## 性能参考
-
-### 测试环境
-
-- CPU: 根据实际情况
-- GPU: CUDA支持（推荐）
-- 内存: 8GB+
-- 网络: 局域网
-
-### 性能指标
-
-#### 高清模式 (2560x1440)
-
-| 指标 | 数值 |
-|------|------|
-| 处理帧率 | 10-12 FPS |
-| 单帧大小 | 600-650 KB |
-| 网络带宽 | 6-8 MB/s |
-| 处理延迟 | 80-100ms |
-
-#### 标清模式 (1280x720，推荐)
-
-| 指标 | 数值 |
-|------|------|
-| 处理帧率 | 20-25 FPS |
-| 单帧大小 | 150-200 KB |
-| 网络带宽 | 3-5 MB/s |
-| 处理延迟 | 40-50ms |
-
-### 优化建议
-
-1. **使用子码流**
-   ```yaml
-   # deliverable_pack/Linux/code/properties.yaml
-   rtsp_reader:
-     stream_type: 1  # 子码流
-   ```
-
-2. **调整JPEG质量**
-   ```python
-   # 降低JPEG质量可提升速度
-   cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 70])
-   ```
-
-3. **控制发送帧率**
-   ```python
-   # 不要发送超过25 FPS
-   await asyncio.sleep(0.04)  # ~25 FPS
-   ```
-
----
 
 ## FAQ
 
@@ -760,26 +468,31 @@ async def connect_with_retry():
 - 服务日志: `service/logs/service.log`
 - 视频处理日志: `service/logs/video_service.log`
 - 检测引擎日志: `service/logs/detection_engine.log`
+- WebSocket日志: `service/logs/video_endpoint.log`
+- 海康客户端日志: `logs/hikvision_client.log`（测试时）
+
+### Q9: 为什么帧率只有5 FPS左右？
+
+**A**: 可能的原因和解决方案：
+1. **海康SDK限制**: 部分摄像头默认限制子码流帧率，使用主码流可能更快
+2. **网络延迟**: 检查网络连接质量
+3. **处理瓶颈**: 
+   - 使用GPU加速（CUDA）
+   - 降低检测模型尺寸（640而非1280）
+   - 降低输出分辨率
+4. **摄像头配置**: 在摄像头端设置更高的帧率
+
+### Q10: 为什么有帧丢失（发送168帧但只接收147帧）？
+
+**A**: 这是正常现象，原因包括：
+1. **处理延迟**: 服务端处理速度略慢于发送速度
+2. **网络波动**: WebSocket传输时的正常波动
+3. **队列溢出**: 当处理队列满时会丢弃旧帧
+4. **缓冲机制**: 为保证实时性，系统会主动丢弃过时的帧
+
+**优化建议**:
+- 控制发送速度与处理速度匹配
+- 使用更快的模型（640）
+- 监控 `stats` 消息中的队列状态
 
 ---
-
-## 相关文档
-
-| 文档 | 说明 |
-|------|------|
-| `QUICKSTART.md` | 快速启动指南 |
-| `视频流格式说明.md` | 详细的视频流格式说明 |
-| `测试验证报告.md` | 测试结果和性能数据 |
-| `项目完成总结.md` | 项目整体介绍 |
-| `海康威视实时测试说明.md` | 海康摄像头集成指南 |
-
----
-
-## 技术支持
-
-### 在线文档
-
-- API交互式文档: http://localhost:8000/docs
-- ReDoc文档: http://localhost:8000/redoc
-
-
