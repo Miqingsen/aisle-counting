@@ -12,10 +12,25 @@ import cv2
 import time
 from pathlib import Path
 
-# 添加代码路径
-sys.path.insert(0, str(Path(__file__).parent / "deliverable_pack" / "Linux" / "code"))
+# 添加代码路径 - 正确的路径应该是从test目录向上两级到项目根目录
+project_root = Path(__file__).parent.parent.parent
+hikvision_code_path = project_root / "deliverable_pack" / "Linux" / "code"
 
-from hikvision_client import HikvisionStreamClient
+if not hikvision_code_path.exists():
+    print(f"❌ 错误: 海康代码路径不存在: {hikvision_code_path}")
+    print(f"   当前文件位置: {Path(__file__).resolve()}")
+    print(f"   项目根目录: {project_root.resolve()}")
+    sys.exit(1)
+
+sys.path.insert(0, str(hikvision_code_path))
+
+try:
+    from hikvision_client import HikvisionStreamClient
+except ImportError as e:
+    print(f"❌ 错误: 无法导入 hikvision_client: {e}")
+    print(f"   代码路径: {hikvision_code_path}")
+    print(f"   请确保 hikvision_client.py 文件存在")
+    sys.exit(1)
 
 def test_camera_connection():
     """测试摄像头连接"""
@@ -43,8 +58,8 @@ def test_camera_connection():
     print(f"   - 码流类型: {'子码流' if camera_config['stream_type'] == 1 else '主码流'}")
     print()
     
-    # SDK库路径
-    lib_base_dir = Path(__file__).parent / "deliverable_pack" / "Linux" / "code" / "lib" / "linux"
+    # SDK库路径 - 修正路径
+    lib_base_dir = project_root / "deliverable_pack" / "Linux" / "code" / "lib" / "linux"
     print(f"📚 SDK库路径: {lib_base_dir}")
     
     if not lib_base_dir.exists():

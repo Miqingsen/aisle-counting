@@ -19,6 +19,15 @@ from service.core.exceptions import WebSocketException
 from service.schemas.video import WebSocketMessage, CountingStats
 from service.services.video_service import VideoProcessingService
 
+# 导入调试日志功能
+try:
+    from .debug import log_request
+    DEBUG_LOGGING_ENABLED = True
+except ImportError:
+    DEBUG_LOGGING_ENABLED = False
+    def log_request(*args, **kwargs):
+        pass
+
 router = APIRouter()
 logger = get_logger("video_endpoint")
 
@@ -39,6 +48,9 @@ async def video_stream_websocket(websocket: WebSocket, stream_id: str):
     """
     await websocket.accept()
     logger.info(f"WebSocket连接建立: stream_id={stream_id}")
+    
+    # 记录连接日志
+    log_request("connect", stream_id, {"action": "websocket_connected"})
     
     # 存储连接
     active_connections[stream_id] = websocket
@@ -71,11 +83,19 @@ async def video_stream_websocket(websocket: WebSocket, stream_id: str):
                 if "text" in message:
                     # 文本消息（控制命令）
                     data = json.loads(message["text"])
+                    
+                    # 记录控制消息日志
+                    log_request("control", stream_id, data)
+                    
                     await handle_control_message(websocket, stream_id, data, video_service)
                 
                 elif "bytes" in message:
                     # 二进制消息（视频帧数据）
                     frame_data = message["bytes"]
+                    
+                    # 记录帧数据日志（只记录大小，不记录实际数据）
+                    log_request("frame", stream_id, {"action": "receive_frame"}, size=len(frame_data))
+                    
                     await handle_video_frame(websocket, stream_id, frame_data, video_service)
                 
             except json.JSONDecodeError as e:
@@ -110,6 +130,9 @@ async def video_stream_websocket(websocket: WebSocket, stream_id: str):
             pass
     
     finally:
+        # 记录断开连接日志
+        log_request("disconnect", stream_id, {"action": "websocket_disconnected"})
+        
         # 清理资源
         if stream_id in active_connections:
             del active_connections[stream_id]
