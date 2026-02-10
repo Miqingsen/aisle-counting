@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent.pare
 
 import asyncio
 import json
-from typing import Dict
+from typing import Dict, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
@@ -36,7 +36,10 @@ active_connections: Dict[str, WebSocket] = {}
 
 
 @router.websocket("/ws/video/{stream_id}")
-async def video_stream_websocket(websocket: WebSocket, stream_id: str):
+async def video_stream_websocket(
+    websocket: WebSocket, 
+    stream_id: str
+):
     """
     WebSocket视频流处理端点
     
@@ -45,6 +48,9 @@ async def video_stream_websocket(websocket: WebSocket, stream_id: str):
     Args:
         websocket: WebSocket连接
         stream_id: 视频流ID
+    
+    Note:
+        taskId通过start命令传入，格式：{"type": "start", "taskId": 123, "config": {...}}
     """
     await websocket.accept()
     logger.info(f"WebSocket连接建立: stream_id={stream_id}")
@@ -55,7 +61,7 @@ async def video_stream_websocket(websocket: WebSocket, stream_id: str):
     # 存储连接
     active_connections[stream_id] = websocket
     
-    # 创建视频处理服务实例
+    # 创建视频处理服务实例（taskId稍后通过start命令设置）
     video_service = VideoProcessingService(stream_id)
     
     try:
@@ -69,6 +75,7 @@ async def video_stream_websocket(websocket: WebSocket, stream_id: str):
         )
         
         # 主消息循环
+        logger.info(f"进入消息接收循环: stream_id={stream_id}")
         while True:
             try:
                 # 接收消息
@@ -97,6 +104,9 @@ async def video_stream_websocket(websocket: WebSocket, stream_id: str):
                     log_request("frame", stream_id, {"action": "receive_frame"}, size=len(frame_data))
                     
                     await handle_video_frame(websocket, stream_id, frame_data, video_service)
+                
+                else:
+                    logger.warning(f"收到未知类型消息: stream_id={stream_id}, message={message}")
                 
             except json.JSONDecodeError as e:
                 logger.error(f"JSON解析错误: {e}")
@@ -156,8 +166,9 @@ async def handle_control_message(
         data: 消息数据
         video_service: 视频处理服务
     """
-    msg_type = data.get("type")
-    logger.debug(f"收到控制消息: stream_id={stream_id}, type={msg_type}")
+    # 兼容两种格式：{"type": "stop"} 和 {"status": "stop"}
+    msg_type = data.get("type") or data.get("status")
+    logger.info(f"收到控制消息: stream_id={stream_id}, type={msg_type}")
     
     try:
         if msg_type == "start":
@@ -223,10 +234,15 @@ async def handle_video_frame(
         
         # 发送处理后的视频帧
         if processed_frame is not None:
+            # 只记录发送帧的日志（用于时间对比）
+            logger.info(f"[发送帧] stream_id={stream_id}, 大小={len(processed_frame)}字节, 帧号={stats.frame_count if stats else 'N/A'}")
             await websocket.send_bytes(processed_frame)
+        else:
+            logger.warning(f"处理后的帧为空，不发送: stream_id={stream_id}")
         
         # 定期发送统计信息（每30帧发送一次）
         if stats and stats.frame_count % 30 == 0:
+            logger.info(f"[统计信息] stream_id={stream_id}, frame_count={stats.frame_count}")
             message = WebSocketMessage(
                 type="stats",
                 data=stats.model_dump(mode='json')

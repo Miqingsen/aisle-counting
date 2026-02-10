@@ -15,6 +15,7 @@ sys.path.insert(0, str(project_root))
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from contextlib import asynccontextmanager
 
 from service.core.config import settings
@@ -81,6 +82,11 @@ app.add_middleware(
     allow_methods=settings.CORS_METHODS,
     allow_headers=settings.CORS_HEADERS,
 )
+
+# 挂载静态文件目录（用于访问生成的视频）
+video_output_dir = Path(settings.VIDEO_OUTPUT_DIR)
+video_output_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/videos", StaticFiles(directory=str(video_output_dir)), name="videos")
 
 
 # 全局异常处理器

@@ -71,6 +71,22 @@ class Settings(BaseSettings):
     OUTPUT_DIR: str = Field(default="service/output", description="输出目录")
     SNAPSHOT_DIR: str = Field(default="service/snapshots", description="快照目录")
     CSV_LOG_DIR: str = Field(default="service/csv_logs", description="CSV日志目录")
+    VIDEO_OUTPUT_DIR: str = Field(default="service/output/videos", description="视频输出目录")
+    
+    # ==================== 回调配置 ====================
+    CALLBACK_URL_BETA: str = Field(
+        default="http://192.168.2.199/api/iot/iotVisionTask/taskFinishCallback",
+        description="Beta环境回调URL"
+    )
+    CALLBACK_URL_ONLINE: str = Field(
+        default="http://192.168.2.191/api/iot/iotVisionTask/taskFinishCallback",
+        description="生产环境回调URL"
+    )
+    CALLBACK_ENV: str = Field(default="beta", description="回调环境: beta/online")
+    VIDEO_BASE_URL: str = Field(
+        default="http://192.168.3.159:8000/videos",
+        description="视频访问基础URL"
+    )
     
     # ==================== 路径配置 ====================
     @property

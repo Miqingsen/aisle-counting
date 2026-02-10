@@ -180,10 +180,14 @@ WebSocket支持两种消息类型：
 
 #### 1.2 视频帧（二进制）
 
-**格式**: JPEG编码的图像字节流
+**支持格式**:
+1. **JPEG/PNG编码图像** (推荐)
+2. **H.264/H.265裸码流** (新增支持)
+
+##### 方式1: JPEG/PNG编码图像
 
 **要求**:
-- 编码格式: JPEG
+- 编码格式: JPEG或PNG
 - 质量参数: 70-90（推荐85）
 - 颜色空间: BGR或RGB
 - 数据类型: bytes
@@ -220,6 +224,35 @@ byte[] imageBytes = baos.toByteArray();
 // 发送二进制数据
 websocket.sendBinary(ByteBuffer.wrap(imageBytes));
 ```
+
+##### 方式2: H.264/H.265裸码流（直接发送）
+
+**要求**:
+- 编码格式: H.264或H.265
+- 数据格式: NAL单元（带起始码 00 00 00 01 或 00 00 01）
+- 数据类型: bytes
+- **注意**: 服务器会自动识别并解码H.264/H.265数据
+
+**Java示例（海康SDK）**:
+```java
+// 设置裸码流回调
+NET_DVR_SetESRealPlayCallBack(lRealHandle, new fPlayESCallBack() {
+    @Override
+    public void invoke(int lPreviewHandle, NET_DVR_PACKET_INFO_EX pstruPackInfo, Pointer pUser) {
+        // 直接发送裸码流数据
+        byte[] frameData = pstruPackInfo.pPacketBuffer.getByteArray(0, pstruPackInfo.dwPacketSize);
+        
+        // 通过WebSocket发送（无需编码转换）
+        websocket.sendBinary(ByteBuffer.wrap(frameData));
+    }
+}, null);
+```
+
+**优势**:
+- 无需客户端解码再编码，减少CPU占用
+- 保留原始视频质量
+- 降低网络带宽（相比JPEG）
+- 支持时间戳信息（通过NAL单元）
 
 ---
 
