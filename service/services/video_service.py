@@ -12,6 +12,8 @@ import asyncio
 import cv2
 import numpy as np
 import httpx
+import subprocess
+import tempfile
 from typing import Optional, Tuple, Dict, Any, List
 from datetime import datetime
 from pathlib import Path
@@ -230,7 +232,7 @@ class VideoProcessingService:
     
     async def _generate_video(self) -> Optional[str]:
         """
-        生成视频文件
+        生成视频文件（使用ffmpeg生成H.264视频）
         
         Returns:
             视频访问URL
@@ -245,17 +247,19 @@ class VideoProcessingService:
             # 获取第一帧的尺寸
             height, width = self.frames[0].shape[:2]
             
-            # 创建视频写入器
+            # 先使用OpenCV写入临时视频（使用mp4v避免错误日志）
+            temp_path = self.video_path.with_suffix('.temp.mp4')
+            
             fourcc = cv2.VideoWriter_fourcc(*'mp4v')
             video_writer = cv2.VideoWriter(
-                str(self.video_path),
+                str(temp_path),
                 fourcc,
                 self.fps,
                 (width, height)
             )
             
             if not video_writer.isOpened():
-                logger.error("无法创建视频写入器")
+                logger.error("无法创建临时视频写入器")
                 return None
             
             # 写入所有帧
@@ -263,6 +267,20 @@ class VideoProcessingService:
                 video_writer.write(frame)
             
             video_writer.release()
+            logger.info("临时视频写入完成")
+            
+            # 使用ffmpeg转换为H.264格式
+            success = await self._convert_to_h264(temp_path, self.video_path)
+            
+            # 删除临时文件
+            try:
+                temp_path.unlink()
+            except:
+                pass
+            
+            if not success:
+                logger.error("视频转换为H.264失败")
+                return None
             
             # 生成访问URL
             video_url = f"{settings.VIDEO_BASE_URL}/{self.video_path.name}"
@@ -277,6 +295,62 @@ class VideoProcessingService:
         except Exception as e:
             logger.error(f"生成视频失败: {e}", exc_info=True)
             return None
+    
+    async def _convert_to_h264(self, input_path: Path, output_path: Path) -> bool:
+        """
+        使用ffmpeg将视频转换为H.264格式
+        
+        Args:
+            input_path: 输入视频路径
+            output_path: 输出视频路径
+        
+        Returns:
+            是否成功
+        """
+        try:
+            logger.info(f"使用ffmpeg转换为H.264: {input_path} -> {output_path}")
+            
+            # 构造ffmpeg命令
+            cmd = [
+                'ffmpeg',
+                '-i', str(input_path),
+                '-c:v', 'libx264',  # 使用H.264编码器
+                '-preset', 'fast',  # 编码速度（fast/medium/slow）
+                '-crf', '23',  # 质量参数（18-28，越小质量越好）
+                '-y',  # 覆盖输出文件
+                str(output_path)
+            ]
+            
+            # 执行ffmpeg命令
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            
+            stdout, stderr = await process.communicate()
+            
+            if process.returncode == 0:
+                logger.info("H.264转换成功")
+                return True
+            else:
+                logger.error(f"ffmpeg转换失败: {stderr.decode()}")
+                return False
+        
+        except FileNotFoundError:
+            logger.error("ffmpeg未安装，无法转换为H.264")
+            # 如果ffmpeg不可用，直接重命名临时文件
+            try:
+                input_path.rename(output_path)
+                logger.warning("ffmpeg不可用，使用mp4v格式")
+                return True
+            except Exception as e:
+                logger.error(f"重命名临时文件失败: {e}")
+                return False
+        
+        except Exception as e:
+            logger.error(f"H.264转换异常: {e}", exc_info=True)
+            return False
     
     async def _send_callback(
         self,

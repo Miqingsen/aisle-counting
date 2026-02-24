@@ -65,3 +65,6 @@ Thumbs.db
 *.onnx
 *.engine
 *.log
+
+# 工具目录（暂不提交）
+tools/

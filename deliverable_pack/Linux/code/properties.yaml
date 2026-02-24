@@ -74,8 +74,8 @@ stream:
   read_timeout: 3.0                                     # 单次读取操作的超时时间（秒）
 
 OCR_detector:
-  text_detection_model_dir: "../paddle_digits_recognition_models/PP-OCRv5_server_det"        # OCR模型文件路径
-  text_recognition_model_dir: "../paddle_digits_recognition_models/en_PP-OCRv5_mobile_rec"   # OCR模型文件路径
+  text_detection_model_dir: "deliverable_pack/Linux/paddle_digits_recognition_models/PP-OCRv5_server_det"        # OCR模型文件路径（从项目根目录开始）
+  text_recognition_model_dir: "deliverable_pack/Linux/paddle_digits_recognition_models/en_PP-OCRv5_mobile_rec"   # OCR模型文件路径（从项目根目录开始）
   crop_region: [760, 69, 271, 72]                                                            # OCR裁剪区域
 
 # 输出配置
