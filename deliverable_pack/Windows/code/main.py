@@ -91,6 +91,11 @@ def main():
     OCR_text_det_model_dir = cfg.get("OCR_detector", {}).get("text_detection_model_dir", "../paddle_digits_recognition_models/PP-OCRv5_server_det")
     OCR_recog_model_dir = cfg.get("OCR_detector", {}).get("text_recognition_model_dir", "../paddle_digits_recognition_models/en_PP-OCRv5_mobile_rec")
     OCR_crop_region = cfg.get("OCR_detector", {}).get("crop_region", (760, 69, 271, 72))
+    
+    # 将相对路径转换为绝对路径
+    OCR_text_det_model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), OCR_text_det_model_dir))
+    OCR_recog_model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), OCR_recog_model_dir))
+    
     ocr_recognizer = OCRTextRecognizer(
         text_detection_model_dir=OCR_text_det_model_dir,
         text_recognition_model_dir=OCR_recog_model_dir

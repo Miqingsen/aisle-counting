@@ -24,6 +24,7 @@ class StreamDecoder:
         """初始化解码器"""
         self.h264_buffer = bytearray()  # H.264数据缓冲区
         self.frame_count = 0
+        self.max_buffer_size = 10 * 1024 * 1024  # 最大缓冲区10MB
         
         # 检查是否支持H.264解码
         self.h264_supported = self._check_h264_support()
@@ -174,6 +175,11 @@ class StreamDecoder:
             解码后的图像帧
         """
         try:
+            # 检查缓冲区大小，防止无限增长
+            if len(self.h264_buffer) > self.max_buffer_size:
+                logger.warning(f"H.264缓冲区过大({len(self.h264_buffer)}字节)，清空并重新开始")
+                self.h264_buffer.clear()
+            
             # 将数据添加到缓冲区
             self.h264_buffer.extend(data)
             
@@ -189,6 +195,9 @@ class StreamDecoder:
                 
                 if not cap.isOpened():
                     logger.error("无法打开H.264流")
+                    # 缓冲区可能损坏，清空重试
+                    if len(self.h264_buffer) > 1024 * 1024:  # 超过1MB就清空
+                        self.h264_buffer.clear()
                     return None
                 
                 # 读取一帧
@@ -202,6 +211,10 @@ class StreamDecoder:
                     return frame
                 else:
                     logger.warning("H.264解码失败，可能需要更多数据")
+                    # 如果缓冲区太大仍然失败，清空重试
+                    if len(self.h264_buffer) > 512 * 1024:  # 超过512KB
+                        logger.warning(f"缓冲区过大({len(self.h264_buffer)}字节)且解码失败，清空")
+                        self.h264_buffer.clear()
                     return None
             
             finally:
@@ -213,6 +226,8 @@ class StreamDecoder:
         
         except Exception as e:
             logger.error(f"H.264解码异常: {e}")
+            # 异常时清空缓冲区
+            self.h264_buffer.clear()
             return None
     
     def reset(self):

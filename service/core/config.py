@@ -73,6 +73,18 @@ class Settings(BaseSettings):
     CSV_LOG_DIR: str = Field(default="service/csv_logs", description="CSV日志目录")
     VIDEO_OUTPUT_DIR: str = Field(default="service/output/videos", description="视频输出目录")
     
+    # ==================== 内存优化配置 ====================
+    MAX_FRAMES_IN_MEMORY: int = Field(default=1000, description="内存中最多保留的帧数（约10分钟@10fps）")
+    VIDEO_SEGMENT_DURATION: int = Field(default=600, description="视频分段时长（秒），0表示不分段")
+    MAX_MEMORY_MB: int = Field(default=2048, description="最大内存占用（MB）")
+    FRAME_SKIP_INTERVAL: int = Field(default=1, description="帧跳过间隔（1表示不跳帧，2表示保留每2帧）")
+    
+    # ==================== WebSocket超时配置 ====================
+    WEBSOCKET_IDLE_TIMEOUT: int = Field(default=600, description="WebSocket空闲超时（秒），10分钟")
+    WEBSOCKET_MAX_CONNECTION_TIME: int = Field(default=7200, description="WebSocket最大连接时长（秒），2小时")
+    WEBSOCKET_PING_INTERVAL: int = Field(default=60, description="WebSocket心跳ping间隔（秒）")
+    WEBSOCKET_PING_TIMEOUT: int = Field(default=300, description="WebSocket心跳超时（秒），5分钟")
+    
     # ==================== 回调配置 ====================
     CALLBACK_URL_BETA: str = Field(
         default="http://192.168.2.199/api/iot/iotVisionTask/taskFinishCallback",

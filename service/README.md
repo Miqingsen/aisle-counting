@@ -1,15 +1,39 @@
 # 过道点数服务API
 
-基于FastAPI和WebSocket的实时视频流处理和点数服务。
+基于FastAPI和WebSocket的实时视频流处理和点数服务，支持自动内存管理和视频分段合并。
 
 ## 🚀 功能特性
 
-- ✅ **WebSocket实时通信**: 接收原始视频流，返回处理后的视频流
+- ✅ **WebSocket实时通信**: 接收原始视频流（JPEG/H.264/H.265），返回处理后的视频流
 - ✅ **目标检测与跟踪**: 基于YOLO和ByteTrack的猪只检测和跟踪
 - ✅ **过道点数统计**: 实时统计正向、反向通过数量
+- ✅ **自动内存管理**: 智能分段视频生成，防止内存泄漏
+- ✅ **视频自动合并**: 多分段自动合并为完整视频，后端无需修改
+- ✅ **超时保护**: WebSocket空闲超时和连接时长限制
+- ✅ **历史视频处理**: 支持离线视频点数分析
+- ✅ **回调通知**: 处理完成后自动回调后端接口
 - ✅ **RESTful API**: 提供健康检查和状态查询接口
 - ✅ **配置灵活**: 支持动态配置参考线等参数
-- ✅ **日志完善**: 详细的日志记录和错误追踪
+- ✅ **日志完善**: 详细的日志记录和内存监控
+
+## ⚡ 新功能（v1.1.0）
+
+### 内存优化
+- **自动分段生成**: 每1000帧自动生成视频分段，释放内存
+- **视频自动合并**: stop时自动合并所有分段为完整视频
+- **内存监控**: 实时监控进程内存占用和变化
+- **强制垃圾回收**: 关键节点自动触发GC
+- **H.264缓冲区保护**: 防止解码缓冲区无限增长
+
+### 超时保护
+- **空闲超时**: 5分钟无消息自动断开（可配置）
+- **连接时长限制**: 最长2小时自动断开（可配置）
+- **定时检测**: 每30秒检查连接状态
+
+### 性能提升
+- **跟踪对象清理**: 定期清理过期跟踪状态
+- **帧跳过支持**: 可选择性保存帧以降低内存
+- **优化日志**: 减少冗余日志输出
 
 ## 📁 项目结构
 
@@ -23,6 +47,7 @@ service/
 ├── core/                  # 核心模块
 │   ├── config.py         # 配置管理
 │   ├── logger.py         # 日志系统
+│   ├── stream_decoder.py # 视频流解码器（支持H.264/H.265）
 │   └── exceptions.py     # 自定义异常
 │
 ├── api/                   # API路由
@@ -30,36 +55,86 @@ service/
 │       ├── router.py     # 路由聚合器
 │       └── endpoints/    # 端点处理器
 │           ├── health.py    # 健康检查
-│           └── video.py     # 视频处理
+│           ├── video.py     # 视频处理WebSocket
+│           ├── history.py   # 历史视频处理
+│           └── debug.py     # 调试日志
 │
 ├── schemas/               # 数据模型
 │   ├── common.py         # 通用模型
-│   └── video.py          # 视频相关模型
+│   ├── video.py          # 视频相关模型
+│   └── config.py         # 配置模型
 │
 ├── services/              # 业务逻辑层
-│   └── video_service.py  # 视频处理服务
+│   ├── video_service.py  # 实时视频处理服务
+│   └── history_video_service.py  # 历史视频处理服务
 │
-└── engine/                # 算法引擎层
-    └── detection_engine.py  # 检测引擎
+├── engine/                # 算法引擎层
+│   └── detection_engine.py  # 检测引擎
+│
+├── utils/                 # 工具模块
+│   └── memory_monitor.py # 内存监控工具
+│
+├── docs/                  # 文档
+│   ├── API使用文档.md
+│   ├── 内存优化说明.md
+│   ├── 内存泄漏紧急修复.md
+│   └── 历史视频点数功能说明.md
+│
+└── output/                # 输出目录
+    └── videos/            # 生成的视频文件
 ```
 
 ## 🔧 安装与配置
 
-### 1. 安装依赖
+### 1. 系统依赖
+
+```bash
+# Ubuntu/Debian
+sudo apt update
+sudo apt install ffmpeg python3-pip
+
+# CentOS/RHEL
+sudo yum install ffmpeg python3-pip
+```
+
+### 2. 安装Python依赖
 
 ```bash
 cd service
 pip install -r requirements.txt
 ```
 
-### 2. 配置环境变量
+**主要依赖：**
+- fastapi==0.109.0
+- uvicorn[standard]==0.27.0
+- opencv-python==4.9.0.80
+- httpx==0.26.0
+- psutil==5.9.8 (内存监控)
+
+### 3. 配置环境变量
 
 ```bash
 cp .env.example .env
 # 编辑 .env 文件，修改相应配置
 ```
 
-### 3. 配置检测参数
+**重要配置项：**
+```env
+# 内存优化
+MAX_FRAMES_IN_MEMORY=1000        # 最大帧数（约1.5-2分钟@10fps）
+FRAME_SKIP_INTERVAL=1            # 跳帧间隔（1=不跳帧）
+
+# WebSocket超时
+WEBSOCKET_IDLE_TIMEOUT=300       # 空闲超时（秒）
+WEBSOCKET_MAX_CONNECTION_TIME=7200  # 最大连接时长（秒）
+
+# 回调配置
+CALLBACK_ENV=beta                # beta/online
+CALLBACK_URL_BETA=http://...     # Beta环境回调URL
+VIDEO_BASE_URL=http://...        # 视频访问URL
+```
+
+### 4. 配置检测参数
 
 编辑 `../deliverable_pack/Linux/code/properties.yaml` 配置文件，设置：
 - 检测模型路径
@@ -251,12 +326,84 @@ asyncio.run(video_stream_client())
 | GET | `/api/v1/health` | 健康检查 |
 | GET | `/api/v1/ping` | Ping测试 |
 | GET | `/api/v1/video/streams/active` | 获取活动连接列表 |
+| POST | `/api/v1/history/process` | 历史视频处理 |
+| GET | `/videos/{filename}` | 访问生成的视频文件 |
 
 ### WebSocket API
 
 | 路径 | 描述 |
 |------|------|
 | `/api/v1/video/ws/video/{stream_id}` | 视频流处理WebSocket端点 |
+
+### 历史视频处理示例
+
+```bash
+curl -X POST "http://localhost:8000/api/v1/history/process" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "task_id": "task_001",
+    "video_url": "http://example.com/video.mp4",
+    "config": {}
+  }'
+```
+
+## 🎥 视频格式支持
+
+### 实时流输入格式
+- JPEG图像（推荐）
+- PNG图像
+- H.264裸码流
+- H.265裸码流
+
+### 输出视频格式
+- MP4 (H.264编码)
+- 自动分段 + 合并（透明）
+
+### 分段视频处理
+
+**工作原理：**
+1. 每1000帧自动生成一个分段（防止内存溢出）
+2. stop时自动合并所有分段为完整视频
+3. 删除分段文件，只保留最终视频
+4. 回调返回单个完整视频URL（后端无需修改）
+
+**示例：**
+```
+视频流3分钟（1800帧）
+→ seg1.mp4 (1000帧)
+→ seg2.mp4 (800帧)
+→ 自动合并为 merged.mp4
+→ 删除seg1, seg2
+→ 回调: videoUrl = merged.mp4
+```
+
+## 📈 内存监控
+
+### 实时监控命令
+
+```bash
+# 方法1：使用top
+top -p $(pgrep -f "uvicorn.*app:app")
+
+# 方法2：监控日志
+tail -f service/logs/app.log | grep "内存监控"
+
+# 方法3：查看进程内存
+ps aux | grep uvicorn | grep -v grep
+```
+
+### 监控指标
+
+服务自动记录关键节点的内存使用：
+- 初始化完成
+- 达到帧数上限
+- 生成分段前后
+- 强制清空时
+
+**正常内存占用：**
+- 启动：< 500MB
+- 运行30分钟：500MB - 1.5GB
+- 长期运行：稳定在 1-2GB
 
 ## 🔒 消息格式
 
@@ -327,24 +474,121 @@ tracker:
 
 ### 1. 连接失败
 
-检查：
-- 服务是否正常启动
-- 端口是否被占用
-- 防火墙设置
+**现象：** WebSocket无法连接
+
+**检查：**
+- 服务是否正常启动：`ps aux | grep uvicorn`
+- 端口是否被占用：`lsof -i :8000`
+- 防火墙设置：`sudo ufw status`
+- 日志错误：`tail -f service/logs/app.log`
 
 ### 2. 视频处理失败
 
-检查：
-- 模型文件是否存在
+**现象：** 收不到处理后的视频帧
+
+**检查：**
+- 模型文件是否存在：`ls -la ../deliverable_pack/Linux/weights/`
 - 配置文件路径是否正确
 - 日志文件中的错误信息
+- 输入视频格式是否支持
 
-### 3. 性能问题
+### 3. 内存持续增长
 
-优化建议：
-- 调整 `VIDEO_FRAME_QUEUE_SIZE`
+**现象：** 进程内存占用持续增长
+
+**检查：**
+```bash
+# 实时监控内存
+watch -n 2 "ps aux | grep uvicorn | grep -v grep"
+
+# 查看内存日志
+grep "内存监控" service/logs/app.log | tail -20
+
+# 查看分段日志
+grep "分段\|合并" service/logs/app.log | tail -20
+```
+
+**解决方案：**
+1. 确认`MAX_FRAMES_IN_MEMORY`设置合理（默认1000）
+2. 启用跳帧：`FRAME_SKIP_INTERVAL=2`
+3. 降低连接时长限制
+4. 重启服务
+
+### 4. 视频合并失败
+
+**现象：** 日志显示"视频合并失败"
+
+**原因：** ffmpeg未安装或不可用
+
+**解决：**
+```bash
+# 安装ffmpeg
+sudo apt install ffmpeg  # Ubuntu/Debian
+sudo yum install ffmpeg  # CentOS/RHEL
+
+# 验证安装
+ffmpeg -version
+```
+
+### 5. WebSocket超时断开
+
+**现象：** 连接自动断开，日志显示"空闲超时"
+
+**原因：** 长时间未发送数据
+
+**解决：**
+1. 增大超时时间：`WEBSOCKET_IDLE_TIMEOUT=600`（10分钟）
+2. 客户端定期发送心跳：
+   ```javascript
+   setInterval(() => {
+       ws.send(JSON.stringify({type: 'heartbeat'}));
+   }, 60000);  // 每分钟发送一次
+   ```
+
+### 6. 回调失败
+
+**现象：** 日志显示"回调失败: code=1401"
+
+**检查：**
+- 回调URL是否正确
+- 后端服务是否可访问
+- taskId是否有效
+- 网络连接是否正常
+
+### 7. 性能问题
+
+**优化建议：**
+- 调整帧数限制：`MAX_FRAMES_IN_MEMORY=500`（降低内存）
+- 启用跳帧：`FRAME_SKIP_INTERVAL=2`（减半内存和处理量）
 - 降低视频分辨率
 - 使用子码流代替主码流
+- 限制并发连接：`WS_MAX_CONNECTIONS=5`
+
+## 📚 相关文档
+
+- [API使用文档](docs/API使用文档.md) - 详细的API说明
+- [内存优化说明](docs/内存优化说明.md) - 内存优化策略和配置
+- [内存泄漏紧急修复](docs/内存泄漏紧急修复.md) - 内存泄漏问题诊断和修复
+- [历史视频功能](docs/历史视频点数功能说明.md) - 离线视频处理说明
+
+## 🔄 版本历史
+
+### v1.1.0 (2026-02-26)
+- ✨ 新增自动内存管理和视频分段合并
+- ✨ 新增WebSocket超时保护机制
+- ✨ 新增内存监控工具
+- 🐛 修复H.264缓冲区内存泄漏
+- 🐛 修复帧列表无限增长问题
+- 🐛 修复跟踪对象未清理问题
+- ⚡ 优化视频生成性能
+- 📝 完善文档和故障排查指南
+
+### v1.0.0
+- 🎉 初始版本发布
+- ✅ 基础WebSocket视频流处理
+- ✅ YOLO目标检测
+- ✅ ByteTrack跟踪
+- ✅ 过道点数统计
 
 ## 📄 许可证
 

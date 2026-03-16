@@ -47,7 +47,7 @@ ref_line:
 # 控制视频输入来源，支持本地文件和远程视频流
 input:
   type: "file"                                          # 输入类型："file"（本地文件）或"rtsp"（远程视频流）
-  path: "/home/kangdong/视频1.mp4"                       # 输入类型为"file"时在此处填写输入文件路径  
+  path: "/mnt/sdc/deepseek_vllm/算法开发/过道点数/从化测试/02010006941000000.mp4"                       # 输入类型为"file"时在此处填写输入文件路径  
 
 # RTSP流读取器配置
 # 当input.type设置为"rtsp"时，此部分配置用于控制视频流读取行为
@@ -74,8 +74,8 @@ stream:
   read_timeout: 3.0                                     # 单次读取操作的超时时间（秒）
 
 OCR_detector:
-  text_detection_model_dir: "deliverable_pack/Linux/paddle_digits_recognition_models/PP-OCRv5_server_det"        # OCR模型文件路径（从项目根目录开始）
-  text_recognition_model_dir: "deliverable_pack/Linux/paddle_digits_recognition_models/en_PP-OCRv5_mobile_rec"   # OCR模型文件路径（从项目根目录开始）
+  text_detection_model_dir: "../paddle_digits_recognition_models/PP-OCRv5_server_det"        # OCR模型文件路径（相对于code目录）
+  text_recognition_model_dir: "../paddle_digits_recognition_models/en_PP-OCRv5_mobile_rec"   # OCR模型文件路径（相对于code目录）
   crop_region: [760, 69, 271, 72]                                                            # OCR裁剪区域
 
 # 输出配置

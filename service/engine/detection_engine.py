@@ -50,6 +50,10 @@ class DetectionEngine:
         self.pig_cross_state = {}
         self.positive_direction = 0
         
+        # 跟踪对象清理配置
+        self.max_tracked_objects = 500  # 最大跟踪对象数
+        self.track_state_cleanup_interval = 100  # 每N帧清理一次过期跟踪状态
+        
         # 配置参数（从yaml加载）
         self.cfg = None
         self.ref_line_points = None
@@ -270,6 +274,10 @@ class DetectionEngine:
             # 更新统计
             self.frame_count += 1
             
+            # 定期清理过期的跟踪状态
+            if self.frame_count % self.track_state_cleanup_interval == 0:
+                self._cleanup_tracking_states(filtered_result)
+            
             # 构建统计信息
             stats = CountingStats(
                 forward_count=self.pos_count,
@@ -343,6 +351,46 @@ class DetectionEngine:
                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
         cv2.putText(canvas, f"Net: {self.pos_count - self.back_count}", (20, 120),
                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
+    
+    def _cleanup_tracking_states(self, filtered_result: list):
+        """
+        清理过期的跟踪状态
+        
+        Args:
+            filtered_result: 当前帧的跟踪结果
+        """
+        # 获取当前活跃的track_id集合
+        active_track_ids = {tid for tid, _, _, _ in filtered_result}
+        
+        # 找出不再活跃的track_id
+        inactive_track_ids = set(self.pig_cross_state.keys()) - active_track_ids
+        
+        # 如果跟踪状态数量超过限制，额外清理最旧的状态
+        if len(self.pig_cross_state) > self.max_tracked_objects:
+            # 计算需要清理的数量
+            num_to_cleanup = len(self.pig_cross_state) - self.max_tracked_objects + len(inactive_track_ids)
+            
+            # 获取所有不活跃的ID（如果不够，就清理所有非当前帧的）
+            all_ids_to_remove = list(inactive_track_ids)
+            
+            # 如果还需要清理更多，清理最小的ID（假设ID是递增的）
+            if len(all_ids_to_remove) < num_to_cleanup:
+                all_inactive = sorted(set(self.pig_cross_state.keys()) - active_track_ids)
+                all_ids_to_remove = all_inactive[:num_to_cleanup]
+            
+            # 执行清理
+            for tid in all_ids_to_remove:
+                self.pig_cross_state.pop(tid, None)
+            
+            if all_ids_to_remove:
+                logger.info(f"清理了{len(all_ids_to_remove)}个过期跟踪状态，当前状态数={len(self.pig_cross_state)}")
+        
+        # 只清理不活跃的状态
+        elif inactive_track_ids:
+            for tid in inactive_track_ids:
+                self.pig_cross_state.pop(tid, None)
+            
+            logger.debug(f"清理了{len(inactive_track_ids)}个不活跃跟踪状态")
     
     async def get_stats(self) -> CountingStats:
         """获取当前统计信息"""

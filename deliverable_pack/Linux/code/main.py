@@ -93,6 +93,11 @@ def main():
     OCR_text_det_model_dir = cfg.get("OCR_detector", {}).get("text_detection_model_dir", "../paddle_digits_recognition_models/PP-OCRv5_server_det")
     OCR_recog_model_dir = cfg.get("OCR_detector", {}).get("text_recognition_model_dir", "../paddle_digits_recognition_models/en_PP-OCRv5_mobile_rec")
     OCR_crop_region = cfg.get("OCR_detector", {}).get("crop_region", (760, 69, 271, 72))
+    
+    # 将相对路径转换为绝对路径
+    OCR_text_det_model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), OCR_text_det_model_dir))
+    OCR_recog_model_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), OCR_recog_model_dir))
+    
     ocr_recognizer = OCRTextRecognizer(
         text_detection_model_dir=OCR_text_det_model_dir,
         text_recognition_model_dir=OCR_recog_model_dir
@@ -111,9 +116,18 @@ def main():
         if not video_path:
             raise RuntimeError("input.type=file 时必须在 config.input.path 中指定视频文件路径")
         cap = cv2.VideoCapture(video_path)
-        total_frames=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         if not cap.isOpened():
-            raise RuntimeError(f"无法打开视频文件: {video_path}")# 统一接口，read 返回 (ret, frame)
+            raise RuntimeError(f"无法打开视频文件: {video_path}")
+        
+        # 获取视频总帧数，处理异常值
+        frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        # 如果帧数为负数或异常值，设置为-1表示未知
+        if frame_count <= 0:
+            total_frames = -1
+            print(f"[警告] 视频文件元数据中缺少帧数信息，将无法显示进度百分比")
+        else:
+            total_frames = frame_count
+        
         is_file_stream = True
     elif input_type == "rtsp":
         # RTSP 流：使用 RTSPVideoStream 类
@@ -351,7 +365,7 @@ def main():
                         progress = processed_frames / float(total_frames) * 100.0
                         sys.stdout.write(f'\r{now} 已处理帧数: {processed_frames}, 总帧数: {total_frames}, 当前进度: {progress:.2f}%')
                     else:
-                        sys.stdout.write(f'\r{now} 已处理帧数: {processed_frames}, 总帧数: {total_frames}, 当前进度: N/A')
+                        sys.stdout.write(f'\r{now} 已处理帧数: {processed_frames}, 总帧数: 未知, 当前进度: 无法计算')
                 sys.stdout.flush()
                 last_update_time = current_time  # 更新最后更新时间
 
