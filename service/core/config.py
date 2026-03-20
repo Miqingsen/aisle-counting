@@ -79,11 +79,21 @@ class Settings(BaseSettings):
     MAX_MEMORY_MB: int = Field(default=2048, description="最大内存占用（MB）")
     FRAME_SKIP_INTERVAL: int = Field(default=1, description="帧跳过间隔（1表示不跳帧，2表示保留每2帧）")
     
+    # ==================== 并发控制配置 ====================
+    MAX_CONCURRENT_STREAMS: int = Field(default=4, description="最大并发视频流数量（建议:1-8,根据内存调整）")
+    MAX_SYSTEM_MEMORY_PERCENT: float = Field(default=70.0, description="系统最大内存使用百分比（超过则拒绝新连接）- 建议70%预留缓冲")
+    STREAM_MEMORY_LIMIT_MB: int = Field(default=1024, description="单个流最大内存占用（MB）")
+    MEMORY_SAFETY_BUFFER_PERCENT: float = Field(default=15.0, description="内存安全缓冲区（%），为已有流的增长预留空间")
+
+    # ==================== 紧急内存保护配置 ====================
+    EMERGENCY_MEMORY_THRESHOLD: float = Field(default=85.0, description="紧急内存阈值（%），超过则立即停止所有处理任务")
+    EMERGENCY_CHECK_INTERVAL: int = Field(default=10, description="紧急内存检查间隔（秒）")
+    
     # ==================== WebSocket超时配置 ====================
-    WEBSOCKET_IDLE_TIMEOUT: int = Field(default=600, description="WebSocket空闲超时（秒），10分钟")
-    WEBSOCKET_MAX_CONNECTION_TIME: int = Field(default=7200, description="WebSocket最大连接时长（秒），2小时")
-    WEBSOCKET_PING_INTERVAL: int = Field(default=60, description="WebSocket心跳ping间隔（秒）")
-    WEBSOCKET_PING_TIMEOUT: int = Field(default=300, description="WebSocket心跳超时（秒），5分钟")
+    WEBSOCKET_IDLE_TIMEOUT: int = Field(default=1800, description="WebSocket空闲超时（秒），30分钟")
+    WEBSOCKET_MAX_CONNECTION_TIME: int = Field(default=14400, description="WebSocket最大连接时长（秒），4小时")
+    WEBSOCKET_PING_INTERVAL: int = Field(default=120, description="WebSocket心跳ping间隔（秒），2分钟")
+    WEBSOCKET_PING_TIMEOUT: int = Field(default=600, description="WebSocket心跳超时（秒），10分钟")
     
     # ==================== 回调配置 ====================
     CALLBACK_URL_BETA: str = Field(

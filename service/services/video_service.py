@@ -45,6 +45,7 @@ class VideoProcessingService:
             taskId直接使用stream_id的值
         """
         self.stream_id = stream_id
+        self.task_id = stream_id  # taskId默认使用stream_id
         self.is_running = False
         self.frame_count = 0
         self.detection_engine: Optional[DetectionEngine] = None
@@ -81,10 +82,10 @@ class VideoProcessingService:
             config: 自定义配置
         """
         try:
-            logger.info(f"启动视频处理服务: stream_id={self.stream_id}")
+            logger.info(f"启动视频处理服务: stream_id={self.stream_id}, task_id={self.task_id}")
             
-            # 初始化检测引擎
-            self.detection_engine = DetectionEngine(config)
+            # 初始化检测引擎(传入task_id)
+            self.detection_engine = DetectionEngine(config, task_id=self.task_id)
             await self.detection_engine.initialize()
             
             # 准备视频输出目录
@@ -113,6 +114,13 @@ class VideoProcessingService:
     
     async def stop(self):
         """停止视频处理服务"""
+        # 防止重复调用
+        if hasattr(self, '_stop_called') and self._stop_called:
+            logger.info(f"stop已经被调用过,跳过重复执行: stream_id={self.stream_id}")
+            return
+        
+        self._stop_called = True
+        
         try:
             logger.info(f"停止视频处理服务: stream_id={self.stream_id}")
             
@@ -517,6 +525,7 @@ class VideoProcessingService:
     async def _merge_video_segments(self) -> Optional[str]:
         """
         合并多个视频分段为一个完整视频
+        采用批量合并策略,支持大量分段(与历史点数一致)
         
         Returns:
             合并后的视频URL
@@ -530,82 +539,145 @@ class VideoProcessingService:
             merged_filename = f"{self.stream_id}_{timestamp}_merged.mp4"
             merged_path = Path(settings.VIDEO_OUTPUT_DIR) / merged_filename
             
-            # 创建文件列表
-            filelist_path = Path(settings.VIDEO_OUTPUT_DIR) / f"{self.stream_id}_filelist.txt"
+            # 提取所有分段的本地路径
+            segment_paths = []
+            for video_url in self.video_urls:
+                filename = video_url.split('/')[-1]
+                video_path = Path(settings.VIDEO_OUTPUT_DIR) / filename
+                segment_paths.append(str(video_path.absolute()))
             
-            try:
-                # 写入文件列表（ffmpeg concat格式）
-                with open(filelist_path, 'w', encoding='utf-8') as f:
-                    for video_url in self.video_urls:
-                        # 从URL提取文件名
-                        filename = video_url.split('/')[-1]
-                        video_path = Path(settings.VIDEO_OUTPUT_DIR) / filename
-                        # 使用绝对路径，避免路径问题
-                        f.write(f"file '{video_path.absolute()}'\n")
-                
-                logger.info(f"开始合并{len(self.video_urls)}个视频分段...")
-                
-                # 使用ffmpeg合并视频
-                cmd = [
-                    'ffmpeg',
-                    '-f', 'concat',
-                    '-safe', '0',
-                    '-i', str(filelist_path),
-                    '-c', 'copy',  # 直接复制流，不重新编码（快速）
-                    '-y',  # 覆盖输出文件
-                    str(merged_path)
-                ]
-                
-                process = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE
-                )
-                
-                stdout, stderr = await process.communicate()
-                
-                if process.returncode == 0:
-                    logger.info(f"视频合并成功: {merged_path}")
-                    
-                    # 生成访问URL
-                    merged_url = f"{settings.VIDEO_BASE_URL}/{merged_filename}"
-                    
-                    # 删除分段文件（可选，节省空间）
-                    for video_url in self.video_urls:
-                        try:
-                            filename = video_url.split('/')[-1]
-                            segment_path = Path(settings.VIDEO_OUTPUT_DIR) / filename
-                            segment_path.unlink()
-                            logger.debug(f"删除分段文件: {segment_path}")
-                        except Exception as e:
-                            logger.warning(f"删除分段文件失败: {e}")
-                    
-                    # 删除文件列表
-                    try:
-                        filelist_path.unlink()
-                    except:
-                        pass
-                    
-                    return merged_url
-                else:
-                    logger.error(f"ffmpeg合并失败: {stderr.decode()}")
-                    return None
+            logger.info(f"开始合并{len(segment_paths)}个视频分段...")
             
-            finally:
-                # 确保删除临时文件列表
-                try:
-                    if filelist_path.exists():
-                        filelist_path.unlink()
-                except:
-                    pass
-        
-        except FileNotFoundError:
-            logger.error("ffmpeg未安装，无法合并视频分段")
-            return None
+            # 如果分段数量较少(≤50),直接合并
+            if len(segment_paths) <= 50:
+                success = await self._merge_videos_direct(segment_paths, merged_path)
+            else:
+                # 分段数量过多,分批合并(避免ffmpeg文件句柄限制)
+                logger.info(f"分段数量过多({len(segment_paths)}个),采用分批合并策略")
+                success = await self._merge_videos_batch(segment_paths, merged_path)
+            
+            if success and merged_path.exists():
+                logger.info(f"视频合并成功: {merged_path}")
+                
+                # 构建访问URL
+                video_url = f"{settings.VIDEO_BASE_URL}/{merged_filename}"
+                return video_url
+            else:
+                logger.error("视频合并失败")
+                return None
         
         except Exception as e:
-            logger.error(f"合并视频分段异常: {e}", exc_info=True)
+            logger.error(f"合并视频分段失败: {e}", exc_info=True)
             return None
+    
+    async def _merge_videos_direct(self, segment_paths: List[str], output_path: Path) -> bool:
+        """
+        直接合并视频分段(适用于分段数量≤50)
+        
+        Args:
+            segment_paths: 分段视频绝对路径列表  
+            output_path: 输出视频路径
+        
+        Returns:
+            是否成功
+        """
+        filelist_path = output_path.with_suffix('.txt')
+        
+        try:
+            # 写入文件列表
+            with open(filelist_path, 'w', encoding='utf-8') as f:
+                for segment_path in segment_paths:
+                    f.write(f"file '{segment_path}'\n")
+            
+            # 使用ffmpeg合并
+            cmd = [
+                'ffmpeg', '-f', 'concat', '-safe', '0',
+                '-i', str(filelist_path),
+                '-c', 'copy',  # 直接复制流,不重编码
+                '-y', str(output_path)
+            ]
+            
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            
+            stdout, stderr = await process.communicate()
+            
+            # 清理临时文件
+            try:
+                filelist_path.unlink()
+            except:
+                pass
+            
+            if process.returncode == 0:
+                logger.info(f"视频直接合并成功: {output_path}")
+                return True
+            else:
+                logger.error(f"ffmpeg合并失败: {stderr.decode()}")
+                return False
+        
+        except Exception as e:
+            logger.error(f"直接合并失败: {e}", exc_info=True)
+            return False
+    
+    async def _merge_videos_batch(self, segment_paths: List[str], output_path: Path) -> bool:
+        """
+        分批合并视频分段(适用于分段数量>50)
+        
+        Args:
+            segment_paths: 分段视频绝对路径列表
+            output_path: 输出视频路径
+        
+        Returns:
+            是否成功
+        """
+        try:
+            batch_size = 50
+            intermediate_files = []
+            
+            # 第一阶段: 分批合并为中间文件
+            for i in range(0, len(segment_paths), batch_size):
+                batch = segment_paths[i:i + batch_size]
+                batch_num = i // batch_size + 1
+                
+                intermediate_path = output_path.with_name(
+                    f"{output_path.stem}_batch{batch_num}{output_path.suffix}"
+                )
+                
+                logger.info(f"合并批次 {batch_num}: {len(batch)}个文件 -> {intermediate_path.name}")
+                
+                success = await self._merge_videos_direct(batch, intermediate_path)
+                if success:
+                    intermediate_files.append(str(intermediate_path))
+                else:
+                    logger.error(f"批次{batch_num}合并失败")
+                    # 清理已生成的中间文件
+                    for f in intermediate_files:
+                        try:
+                            Path(f).unlink()
+                        except:
+                            pass
+                    return False
+            
+            # 第二阶段: 合并所有中间文件为最终文件
+            logger.info(f"合并{len(intermediate_files)}个中间文件为最终视频...")
+            success = await self._merge_videos_direct(intermediate_files, output_path)
+            
+            # 清理中间文件
+            for f in intermediate_files:
+                try:
+                    Path(f).unlink()
+                    logger.debug(f"删除中间文件: {f}")
+                except Exception as e:
+                    logger.warning(f"删除中间文件失败: {e}")
+            
+            return success
+        
+        except Exception as e:
+            logger.error(f"分批合并失败: {e}", exc_info=True)
+            return False
     
     async def _send_callback(
         self,

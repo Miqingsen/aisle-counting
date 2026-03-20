@@ -22,6 +22,8 @@ from service.core.config import settings
 from service.core.logger import get_logger
 from service.core.exceptions import ServiceException
 from service.api.v1.router import api_router
+from service.utils.emergency_memory_guard import get_emergency_guard
+from service.api.v1.endpoints.video import stop_all_streams
 
 logger = get_logger("app")
 
@@ -37,10 +39,30 @@ async def lifespan(app: FastAPI):
     logger.info(f"调试模式: {settings.DEBUG}")
     logger.info("="*60)
     
+    # 启动紧急内存保护
+    emergency_guard = get_emergency_guard()
+    
+    # 注册清理回调 - 停止所有实时流
+    async def cleanup_realtime_streams():
+        """清理所有实时处理流"""
+        logger.critical("🚨 紧急清理: 停止所有实时视频流")
+        await stop_all_streams()
+    
+    emergency_guard.register_cleanup_callback("realtime_streams", cleanup_realtime_streams)
+    
+    # 启动监控
+    await emergency_guard.start_monitoring()
+    logger.info(f"✅ 紧急内存保护已启动 (阈值: {settings.EMERGENCY_MEMORY_THRESHOLD}%)")
+    
     yield
     
     # 关闭时执行
     logger.info("正在关闭服务...")
+    
+    # 停止紧急内存监控
+    await emergency_guard.stop_monitoring()
+    logger.info("紧急内存保护已停止")
+    
     logger.info("服务已关闭")
 
 
@@ -143,11 +165,18 @@ app.include_router(
 if __name__ == "__main__":
     import uvicorn
     
+    # WebSocket配置 - 禁用服务端心跳检测
+    # 原因: CPU密集型的YOLO推理即使使用线程池,在高负载下仍可能累积阻塞
+    # 解决: 完全禁用服务端主动ping,只响应客户端ping
+    # 客户端负责心跳维护,服务端被动响应,避免超时断开
     uvicorn.run(
         "app:app",
         host=settings.HOST,
         port=settings.PORT,
         workers=settings.WORKERS,
         reload=settings.DEBUG,
-        log_level=settings.LOG_LEVEL.lower()
+        log_level=settings.LOG_LEVEL.lower(),
+        ws_ping_interval=None,  # 禁用服务端主动ping
+        ws_ping_timeout=None,   # 禁用超时检测
+        ws_max_size=16*1024*1024,  # 16MB消息大小限制
     )

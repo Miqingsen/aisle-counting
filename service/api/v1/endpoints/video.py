@@ -18,6 +18,7 @@ from service.core.logger import get_logger
 from service.core.exceptions import WebSocketException
 from service.schemas.video import WebSocketMessage, CountingStats
 from service.services.video_service import VideoProcessingService
+from service.utils import get_concurrency_manager
 
 # 导入调试日志功能
 try:
@@ -52,8 +53,39 @@ async def video_stream_websocket(
     Note:
         taskId通过start命令传入，格式：{"type": "start", "taskId": 123, "config": {...}}
     """
+    # 【并发控制】检查是否可以接受新连接
+    concurrency_mgr = get_concurrency_manager()
+    can_accept, reason = await concurrency_mgr.can_accept_new_stream()
+    
+    if not can_accept:
+        await websocket.accept()
+        error_msg = f"服务器过载,无法接受新连接: {reason}"
+        logger.error(f"拒绝连接 {stream_id}: {error_msg}")
+        await websocket.send_json({
+            "type": "error",
+            "data": {
+                "code": "SERVICE_OVERLOAD",
+                "message": error_msg,
+                "active_streams": concurrency_mgr.get_active_stream_count(),
+                "max_streams": concurrency_mgr.max_concurrent_streams
+            }
+        })
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+    
+    # 注册流
+    register_success = await concurrency_mgr.register_stream(stream_id)
+    if not register_success:
+        await websocket.accept()
+        await websocket.send_json({
+            "type": "error",
+            "data": {"code": "REGISTRATION_FAILED", "message": "流注册失败"}
+        })
+        await websocket.close(code=status.WS_1011_INTERNAL_ERROR)
+        return
+    
     await websocket.accept()
-    logger.info(f"WebSocket连接建立: stream_id={stream_id}")
+    logger.info(f"WebSocket连接建立: stream_id={stream_id}, {reason}")
     
     # 记录连接日志
     log_request("connect", stream_id, {"action": "websocket_connected"})
@@ -70,6 +102,11 @@ async def video_stream_websocket(
     last_message_time = connection_start_time
     idle_timeout = settings.WEBSOCKET_IDLE_TIMEOUT
     max_connection_time = settings.WEBSOCKET_MAX_CONNECTION_TIME
+    
+    # 记录连接建立和配置信息
+    logger.info(f"✅ WebSocket连接已建立: stream_id={stream_id}, "
+               f"心跳: ping_interval={settings.WEBSOCKET_PING_INTERVAL}s / timeout={settings.WEBSOCKET_PING_TIMEOUT}s, "
+               f"空闲超时={idle_timeout}s, 最大连接={max_connection_time}s")
     
     try:
         # 发送连接成功消息
@@ -106,6 +143,24 @@ async def video_stream_websocket(
                         timeout=min(30.0, idle_timeout)  # 每30秒或空闲超时检查一次
                     )
                     last_message_time = current_time  # 更新最后消息时间
+                    
+                    # 🔍 调试:记录所有原始消息(每10个视频帧记录一次,控制消息总是记录)
+                    msg_type_str = message.get("type", "unknown")
+                    has_text = "text" in message
+                    has_bytes = "bytes" in message
+                    
+                    if has_text:
+                        text_preview = message.get("text", "")[:100]
+                        logger.info(f"🔍 收到文本消息: stream_id={stream_id}, text={text_preview}")
+                    elif has_bytes:
+                        bytes_size = len(message["bytes"])
+                        # 每10个视频帧记录一次
+                        if not hasattr(video_service, '_frame_count_debug'):
+                            video_service._frame_count_debug = 0
+                        video_service._frame_count_debug += 1
+                        if video_service._frame_count_debug % 10 == 0:
+                            logger.info(f"🔍 收到视频帧: stream_id={stream_id}, size={bytes_size}字节, 累计={video_service._frame_count_debug}帧")
+                    
                 except asyncio.TimeoutError:
                     # 超时后继续循环，会在下次迭代检查空闲时间
                     continue
@@ -115,20 +170,58 @@ async def video_stream_websocket(
                     logger.info(f"收到断开连接消息: stream_id={stream_id}")
                     break
                 
+                # 🔍 调试:记录所有收到的消息类型
+                message_keys = list(message.keys())
+                if "text" not in message and "bytes" not in message:
+                    logger.warning(f"⚠️ 收到未知消息类型: stream_id={stream_id}, keys={message_keys}, message={message}")
+                
                 # 处理不同类型的消息
                 if "text" in message:
                     # 文本消息（控制命令）
-                    data = json.loads(message["text"])
-                    
-                    # 记录控制消息日志
-                    log_request("control", stream_id, data)
-                    
-                    await handle_control_message(websocket, stream_id, data, video_service)
+                    try:
+                        data = json.loads(message["text"])
+                        
+                        # 🔍 详细记录所有收到的控制消息(用于调试)
+                        logger.info(f"📥 收到文本消息: stream_id={stream_id}, 原始JSON={message['text']}")
+                        logger.info(f"📋 解析后数据: type={data.get('type')}, status={data.get('status')}, 完整数据={data}")
+                        
+                        # 记录控制消息日志
+                        log_request("control", stream_id, data)
+                        
+                        await handle_control_message(websocket, stream_id, data, video_service)
+                    except json.JSONDecodeError as e:
+                        logger.error(f"❌ JSON解析失败: text={message.get('text')}, error={e}")
+                        await send_error_message(websocket, "JSON格式错误", str(e))
                 
                 elif "bytes" in message:
                     # 二进制消息（视频帧数据）
                     frame_data = message["bytes"]
                     
+                    # 🔍 检查是否为JSON格式的控制消息(后端可能误发为二进制)
+                    try:
+                        # 尝试解码为文本
+                        text = frame_data.decode('utf-8')
+                        
+                        # 尝试解析为JSON
+                        data = json.loads(text)
+                        
+                        # 如果包含控制消息的特征字段,当作控制消息处理
+                        if "status" in data or "type" in data:
+                            logger.warning(f"⚠️ 收到二进制格式的控制消息(应为文本): stream_id={stream_id}, data={data}")
+                            logger.info(f"🔄 自动转换为控制消息处理: {data}")
+                            
+                            # 记录控制消息日志
+                            log_request("control", stream_id, data)
+                            
+                            # 当作控制消息处理
+                            await handle_control_message(websocket, stream_id, data, video_service)
+                            continue  # 跳过后续的视频帧处理
+                            
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        # 不是文本或JSON,确实是视频帧数据
+                        pass
+                    
+                    # 正常处理视频帧
                     # 记录帧数据日志（只记录大小，不记录实际数据）
                     log_request("frame", stream_id, {"action": "receive_frame"}, size=len(frame_data))
                     
@@ -154,13 +247,34 @@ async def video_stream_websocket(
                 error_str = str(e)
                 error_type = type(e).__name__
                 
+                # 记录断开连接的详细信息
                 if "ClientDisconnected" in error_str or "ConnectionClosedError" in error_str or \
-                   "ClientDisconnected" in error_type or "keepalive ping timeout" in error_str:
-                    logger.info(f"客户端断开连接: stream_id={stream_id}")
+                   "ClientDisconnected" in error_type:
+                    logger.info(f"🔌 客户端断开连接: stream_id={stream_id}, 原因={error_type}: {error_str}")
+                    break
+                
+                # 心跳超时(服务端主动断开)
+                if "keepalive ping timeout" in error_str or "ping timeout" in error_str.lower():
+                    connection_duration = asyncio.get_event_loop().time() - connection_start_time
+                    logger.warning(f"⚠️ [服务端主动断开] WebSocket心跳超时: stream_id={stream_id}, "
+                                 f"连接时长={connection_duration:.1f}秒, "
+                                 f"原因: keepalive ping timeout, "
+                                 f"详情={error_str}")
+                    break
+                
+                # 连接关闭错误
+                if "ConnectionClosed" in error_type or "connection" in error_str.lower():
+                    connection_duration = asyncio.get_event_loop().time() - connection_start_time
+                    logger.info(f"🔌 连接关闭: stream_id={stream_id}, "
+                              f"连接时长={connection_duration:.1f}秒, "
+                              f"错误类型={error_type}, "
+                              f"详情={error_str}")
                     break
                 
                 # 其他错误才记录详细堆栈
-                logger.error(f"处理消息时发生错误: {e}", exc_info=True)
+                logger.error(f"❌ 处理消息时发生未知错误: stream_id={stream_id}, "
+                           f"错误类型={error_type}, "
+                           f"详情={e}", exc_info=True)
                 try:
                     await send_error_message(websocket, "处理消息失败", str(e))
                 except:
@@ -184,15 +298,26 @@ async def video_stream_websocket(
                 pass
     
     finally:
-        # 记录断开连接日志
+        # 计算连接持续时间
+        connection_duration = asyncio.get_event_loop().time() - connection_start_time
+        
+        # 记录断开连接总结日志
+        logger.info(f"🔌 WebSocket连接关闭总结: stream_id={stream_id}, "
+                   f"连接时长={connection_duration:.1f}秒 ({connection_duration/60:.1f}分钟), "
+                   f"处理帧数={video_service.frame_count if video_service else 0}")
+        
         log_request("disconnect", stream_id, {"action": "websocket_disconnected"})
+        
+        # 【并发控制】注销流
+        concurrency_mgr = get_concurrency_manager()
+        await concurrency_mgr.unregister_stream(stream_id)
         
         # 清理资源
         if stream_id in active_connections:
             del active_connections[stream_id]
         
         await video_service.cleanup()
-        logger.info(f"资源清理完成: stream_id={stream_id}")
+        logger.info(f"✅ 资源清理完成: stream_id={stream_id}")
 
 
 async def handle_control_message(
@@ -212,12 +337,16 @@ async def handle_control_message(
     """
     # 兼容两种格式：{"type": "stop"} 和 {"status": "stop"}
     msg_type = data.get("type") or data.get("status")
-    logger.info(f"收到控制消息: stream_id={stream_id}, type={msg_type}")
+    logger.info(f"🎮 处理控制消息: stream_id={stream_id}, msg_type={msg_type}, 完整数据={data}")
     
     try:
         if msg_type == "start":
             # 开始处理视频流
             config = data.get("config", {})
+            
+            # task_id直接使用stream_id(后端不传taskId参数)
+            logger.info(f"启动视频处理: stream_id={stream_id}, task_id={video_service.task_id}")
+            
             await video_service.start(config)
             message = WebSocketMessage(
                 type="status",
@@ -227,20 +356,33 @@ async def handle_control_message(
         
         elif msg_type == "stop":
             # 停止处理视频流
+            logger.info(f"🛑 收到stop消息,立即停止: stream_id={stream_id}")
+            
+            # 立即设置停止标志(阻止后续帧处理)
             await video_service.stop()
+            
+            # 发送停止确认消息
             message = WebSocketMessage(
                 type="status",
-                data={"status": "stopped", "message": "视频流处理已停止"}
+                data={"status": "stopped", "message": "已停止,正在清理资源"}
             )
             await websocket.send_json(message.model_dump(mode='json'))
+            
+            logger.info(f"✅ stop确认已发送,准备关闭连接: stream_id={stream_id}")
+            
+            # 立即退出消息循环,不再接收任何消息(包括排队的视频帧)
+            raise WebSocketDisconnect(code=1000, reason="Client requested stop")
         
         elif msg_type == "get_stats":
             # 获取统计信息
             stats = await video_service.get_stats()
             message = WebSocketMessage(
                 type="stats",
-                data=stats.model_dump(mode='json') if stats else {}
+                data=stats.model_dump(mode='json', by_alias=True) if stats else {}  # 使用别名(taskId)
             )
+            # 记录task_id
+            if stats:
+                logger.info(f"返回统计信息: task_id={stats.task_id}, forward={stats.forward_count}, backward={stats.backward_count}")
             await websocket.send_json(message.model_dump(mode='json'))
         
         elif msg_type == "heartbeat":
@@ -252,6 +394,10 @@ async def handle_control_message(
             logger.warning(f"未知的消息类型: {msg_type}")
             await send_error_message(websocket, "未知的消息类型", f"type={msg_type}")
     
+    except WebSocketDisconnect:
+        # WebSocketDisconnect是预期的异常,用于退出消息循环
+        # 不应记录为ERROR,而是重新抛出让上层处理
+        raise
     except Exception as e:
         logger.error(f"处理控制消息失败: {e}", exc_info=True)
         raise  # 重新抛出异常，让上层处理
@@ -273,8 +419,18 @@ async def handle_video_frame(
         video_service: 视频处理服务
     """
     try:
+        # 检查服务是否已停止(防止stop消息被帧数据阻塞)
+        if not video_service.is_running:
+            logger.info(f"[跳过帧] 服务已停止,不再处理新帧: stream_id={stream_id}")
+            return
+        
         # 处理视频帧并获取处理后的帧
         processed_frame, stats = await video_service.process_frame(frame_data)
+        
+        # 再次检查(处理过程中可能收到stop)
+        if not video_service.is_running:
+            logger.info(f"[跳过发送] 服务已停止: stream_id={stream_id}")
+            return
         
         # 发送处理后的视频帧
         if processed_frame is not None:
@@ -286,10 +442,11 @@ async def handle_video_frame(
         
         # 定期发送统计信息（每30帧发送一次）
         if stats and stats.frame_count % 30 == 0:
-            logger.info(f"[统计信息] stream_id={stream_id}, frame_count={stats.frame_count}")
+            logger.info(f"[统计信息] stream_id={stream_id}, frame_count={stats.frame_count}, task_id={stats.task_id}")
+            
             message = WebSocketMessage(
                 type="stats",
-                data=stats.model_dump(mode='json')
+                data=stats.model_dump(mode='json', by_alias=True)  # 使用别名输出taskId
             )
             await websocket.send_json(message.model_dump(mode='json'))
     
@@ -338,10 +495,93 @@ async def get_active_streams():
     """
     获取活动的视频流连接列表
     """
+    concurrency_mgr = get_concurrency_manager()
+    system_status = concurrency_mgr.get_system_status()
+    
     return {
         "success": True,
         "data": {
             "active_streams": list(active_connections.keys()),
-            "total_count": len(active_connections)
+            "total_count": len(active_connections),
+            "system_status": system_status
         }
     }
+
+
+@router.get(
+    "/streams/capacity",
+    summary="获取服务器容量状态",
+    description="获取服务器当前负载和剩余容量",
+    tags=["Video"]
+)
+async def get_capacity_status():
+    """
+    获取服务器容量状态
+    
+    返回当前并发数、内存使用、是否可接受新连接等信息
+    """
+    concurrency_mgr = get_concurrency_manager()
+    can_accept, reason = await concurrency_mgr.can_accept_new_stream()
+    system_status = concurrency_mgr.get_system_status()
+    
+    return {
+        "success": True,
+        "data": {
+            "can_accept_new_stream": can_accept,
+            "reason": reason,
+            "active_streams": system_status["active_streams"],
+            "max_concurrent_streams": system_status["max_concurrent_streams"],
+            "system_memory_percent": system_status["system_memory_percent"],
+            "process_memory_mb": system_status["process_memory_mb"],
+            "available_slots": system_status["max_concurrent_streams"] - system_status["active_streams"]
+        }
+    }
+
+
+async def stop_all_streams():
+    """
+    紧急停止所有活动的视频流
+    
+    当内存超过危险阈值时由紧急保护器调用
+    """
+    if not active_connections:
+        logger.info("没有活动的视频流需要停止")
+        return
+    
+    logger.critical(f"🚨 紧急停止所有视频流! 当前活跃流数: {len(active_connections)}")
+    
+    # 复制连接列表(避免在迭代时修改)
+    connections_to_close = list(active_connections.items())
+    
+    for stream_id, websocket in connections_to_close:
+        try:
+            logger.warning(f"紧急关闭流: {stream_id}")
+            
+            # 发送紧急停止消息
+            error_msg = WebSocketMessage(
+                type="error",
+                data={
+                    "code": "EMERGENCY_SHUTDOWN",
+                    "message": "系统内存超过安全阈值,服务已自动停止所有处理任务"
+                }
+            )
+            
+            try:
+                await websocket.send_json(error_msg.model_dump(mode='json'))
+            except:
+                pass  # 忽略发送失败
+            
+            # 关闭连接
+            try:
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            except:
+                pass  # 忽略关闭失败
+            
+        except Exception as e:
+            logger.error(f"关闭流失败: {stream_id}, error={e}")
+    
+    # 清空连接字典
+    active_connections.clear()
+    
+    logger.critical(f"✅ 所有视频流已停止,连接已清空")
+

@@ -6,7 +6,7 @@ API v1路由聚合器
 
 from fastapi import APIRouter
 
-from .endpoints import health, video, debug, history
+from .endpoints import health, video, debug, history, test_stop
 
 # 创建v1路由器
 api_router = APIRouter()
@@ -33,4 +33,9 @@ api_router.include_router(
     debug.router,
     prefix="/debug",
     tags=["Debug"]
+)
+
+api_router.include_router(
+    test_stop.router,
+    tags=["Test"]
 )

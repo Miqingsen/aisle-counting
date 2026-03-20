@@ -42,10 +42,22 @@ class YOLOONNXDetector:
         self.sess_640 = ort.InferenceSession(model_path_640, providers=self.providers)
         self.input_name_640 = self.sess_640.get_inputs()[0].name
         self.output_name_640 = self.sess_640.get_outputs()[0].name
+        
+        # 记录实际使用的provider
+        actual_provider_640 = self.sess_640.get_providers()[0]
+        print(f"[YOLO 640] 使用Provider: {actual_provider_640}")
 
         self.sess_1280 = ort.InferenceSession(model_path_1280, providers=self.providers)
         self.input_name_1280 = self.sess_1280.get_inputs()[0].name
         self.output_name_1280 = self.sess_1280.get_outputs()[0].name
+        
+        # 记录实际使用的provider
+        actual_provider_1280 = self.sess_1280.get_providers()[0]
+        print(f"[YOLO 1280] 使用Provider: {actual_provider_1280}")
+        
+        # 如果使用CPU,发出警告
+        if 'CPU' in actual_provider_640 or 'CPU' in actual_provider_1280:
+            print("⚠️ 警告: YOLO正在使用CPU,性能会很慢!请检查GPU配置")
 
         # 类别名加载（可选）
         self.class_names = self.load_classes(class_path) if class_path else None

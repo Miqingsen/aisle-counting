@@ -54,6 +54,7 @@ class VideoStreamResponse(BaseModel):
 class CountingStats(BaseModel):
     """点数统计数据模型"""
     
+    task_id: str = Field(default="", description="任务ID", alias="taskId")
     forward_count: int = Field(default=0, description="正向通过数量")
     backward_count: int = Field(default=0, description="反向通过数量")
     net_count: int = Field(default=0, description="净通过数量（正向-反向）")
@@ -63,11 +64,13 @@ class CountingStats(BaseModel):
     timestamp: datetime = Field(default_factory=datetime.now, description="统计时间")
     
     class Config:
+        populate_by_name = True  # 允许使用字段名或别名
         json_encoders = {
             datetime: lambda v: v.isoformat()
         }
         json_schema_extra = {
             "example": {
+                "taskId": "12345",
                 "forward_count": 120,
                 "backward_count": 5,
                 "net_count": 115,

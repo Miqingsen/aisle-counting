@@ -9,6 +9,7 @@ import httpx
 import numpy as np
 import asyncio
 import subprocess
+import gc
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 from datetime import datetime
@@ -19,6 +20,8 @@ from service.core.config import Settings
 from service.core.exceptions import VideoStreamException
 from service.engine.detection_engine import DetectionEngine
 from service.schemas.video import CountingStats
+from service.utils.memory_monitor import MemoryMonitor
+from service.utils.emergency_memory_guard import get_emergency_guard
 
 logger = get_logger("history_video_service")
 settings = Settings()
@@ -46,12 +49,29 @@ class HistoryVideoService:
         self.config = config
         self.detection_engine: Optional[DetectionEngine] = None
         
-        # 视频保存相关
-        self.frames: List[np.ndarray] = []
+        # 内存监控
+        self.memory_monitor = MemoryMonitor()
+        
+        # 紧急停止标志
+        self.is_emergency_stopped = False
+        
+        # 输出目录
+        self.output_dir = Path(settings.VIDEO_OUTPUT_DIR)
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        
+        # 视频输出路径
         self.output_video_path: Optional[Path] = None
         self.temp_video_path: Optional[Path] = None
         
         logger.info(f"初始化历史视频处理服务: task_id={task_id}, video_url={video_url}")
+        self.memory_monitor.log_memory_usage("初始化完成")
+        
+        # 注册紧急停止回调
+        emergency_guard = get_emergency_guard()
+        emergency_guard.register_cleanup_callback(
+            f"history_video_{task_id}",
+            self.emergency_stop
+        )
     
     async def process(self):
         """处理历史视频的主流程"""
@@ -63,8 +83,8 @@ class HistoryVideoService:
             if not video_path:
                 raise VideoStreamException("视频下载失败")
             
-            # 2. 初始化检测引擎
-            self.detection_engine = DetectionEngine(self.config)
+            # 2. 初始化检测引擎(传入task_id)
+            self.detection_engine = DetectionEngine(self.config, task_id=self.task_id)
             await self.detection_engine.initialize()
             
             # 3. 处理视频
@@ -135,7 +155,7 @@ class HistoryVideoService:
     
     async def _process_video(self, video_path: Path) -> Optional[CountingStats]:
         """
-        处理视频文件
+        处理视频文件(快速模式:仅计数,一次性生成视频)
         
         Args:
             video_path: 视频文件路径
@@ -155,94 +175,180 @@ class HistoryVideoService:
             
             # 获取视频信息
             total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            fps = cap.get(cv2.CAP_PROP_FPS)
+            fps = cap.get(cv2.CAP_PROP_FPS) or 10.0
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             
-            logger.info(f"视频信息: 总帧数={total_frames}, FPS={fps}")
+            logger.info(f"视频信息: 总帧数={total_frames}, FPS={fps}, 分辨率={width}x{height}")
+            
+            # 创建视频写入器(一次性写入,但定期flush)
+            output_path = self.output_dir / f"{self.task_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+            temp_path = output_path.with_suffix('.temp.mp4')
+            
+            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+            out = cv2.VideoWriter(str(temp_path), fourcc, fps, (width, height))
+            
+            if not out.isOpened():
+                logger.error("无法创建视频写入器")
+                cap.release()
+                return None
+            
+            logger.info(f"视频输出路径: {output_path}")
+            logger.info(f"⚠️ 大视频提示: 如视频超过1小时,建议联系管理员调整处理策略")
             
             frame_count = 0
+            processed_count = 0
             final_stats = None
             
-            # 逐帧处理
+            # 帧跳过间隔(1=不跳帧, 3=每3帧处理1帧)
+            frame_skip_interval = 3  
+            
+            # 逐帧处理并直接写入视频
             while True:
+                # 检查是否被紧急停止
+                if self.is_emergency_stopped:
+                    logger.critical(f"历史视频处理被紧急停止: task_id={self.task_id}")
+                    break
+                
                 ret, frame = cap.read()
                 
                 if not ret:
                     break
                 
+                frame_count += 1
+                
+                # 跳帧优化
+                if frame_count % frame_skip_interval != 0:
+                    del frame
+                    continue
+                
                 # 使用检测引擎处理帧
                 processed_frame, stats = await self.detection_engine.process_frame(frame)
+                del frame
                 
-                # 保存处理后的帧
-                self.frames.append(processed_frame.copy())
+                # 直接写入视频文件
+                out.write(processed_frame)
+                del processed_frame
                 
-                frame_count += 1
+                processed_count += 1
                 final_stats = stats
                 
-                # 每100帧记录一次进度
-                if frame_count % 100 == 0:
-                    logger.info(f"处理进度: {frame_count}/{total_frames} ({frame_count*100/total_frames:.1f}%)")
+                # 每100帧记录进度并清理内存
+                if processed_count % 100 == 0:
+                    progress = frame_count * 100 / total_frames if total_frames > 0 else 0
+                    logger.info(f"处理进度: {frame_count}/{total_frames} ({progress:.1f}%), 已处理帧={processed_count}")
+                    self.memory_monitor.log_memory_usage(f"处理{frame_count}帧")
+                    gc.collect()  # 强制GC
             
+            # 释放资源
             cap.release()
+            out.release()
             
-            logger.info(f"视频处理完成: 共处理{frame_count}帧")
+            logger.info(f"视频处理完成: 总帧数={frame_count}, 实际处理={processed_count}, 最终计数={final_stats.forward_count if final_stats else 0}")
+            
+            # 使用ffmpeg转换为H.264(只需一次!)
+            logger.info("开始转换视频为H.264格式...")
+            success = await self._convert_to_h264(temp_path, output_path)
+            
+            if success:
+                self.output_video_path = output_path
+                logger.info(f"视频生成成功: {output_path}")
+            else:
+                logger.error("视频转换失败")
+                
+            # 清理临时文件
+            if temp_path.exists():
+                temp_path.unlink()
+            
+            # 触发最终GC
+            gc.collect()
+            self.memory_monitor.log_memory_usage("视频处理完成")
             
             return final_stats
-        
+            
+        except Exception as e:
+            logger.error(f"处理视频失败: {e}", exc_info=True)
+            return None
         except Exception as e:
             logger.error(f"处理视频文件异常: {e}", exc_info=True)
             return None
     
-    async def _generate_output_video(self) -> Optional[str]:
+    async def _generate_segment_video(
+        self,
+        segment_number: int,
+        fps: float,
+        width: int,
+        height: int
+    ) -> Optional[str]:
         """
-        生成输出视频
+        生成分段视频(异步写入避免GIL阻塞)
+        
+        Args:
+            segment_number: 分段编号
+            fps: 帧率
+            width: 视频宽度
+            height: 视频高度
         
         Returns:
-            输出视频URL
+            分段视频路径
         """
         try:
-            if not self.frames:
-                logger.warning("没有处理后的帧，跳过视频生成")
+            if not self.segment_frames:
                 return None
             
             # 准备输出目录
             video_output_dir = Path(settings.VIDEO_OUTPUT_DIR)
             video_output_dir.mkdir(parents=True, exist_ok=True)
             
-            # 生成输出文件路径
+            # 生成分段文件路径
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            video_filename = f"{self.task_id}_{timestamp}.mp4"
-            self.output_video_path = video_output_dir / video_filename
+            segment_filename = f"{self.task_id}_{timestamp}_seg{segment_number}.mp4"
+            segment_path = video_output_dir / segment_filename
+            temp_path = segment_path.with_suffix('.temp.mp4')
             
-            logger.info(f"开始生成输出视频: 帧数={len(self.frames)}, 路径={self.output_video_path}")
+            logger.info(f"开始生成分段视频: 帧数={len(self.segment_frames)}, 路径={segment_path}")
             
-            # 获取帧尺寸
-            height, width = self.frames[0].shape[:2]
+            # 使用asyncio.to_thread避免阻塞事件循环
+            def write_video_sync():
+                """同步写入视频(在线程中执行)"""
+                try:
+                    fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+                    video_writer = cv2.VideoWriter(
+                        str(temp_path),
+                        fourcc,
+                        fps,
+                        (width, height)
+                    )
+                    
+                    if not video_writer.isOpened():
+                        logger.error("无法创建分段视频写入器")
+                        return False
+                    
+                    # 写入所有帧
+                    for frame in self.segment_frames:
+                        video_writer.write(frame)
+                    
+                    video_writer.release()
+                    
+                    # 立即删除帧引用并触发GC
+                    del frame
+                    gc.collect()
+                    
+                    return True
+                except Exception as e:
+                    logger.error(f"同步写入视频失败: {e}")
+                    return False
             
-            # 先使用OpenCV写入临时视频（使用mp4v避免错误日志）
-            temp_path = self.output_video_path.with_suffix('.temp.mp4')
+            # 异步执行写入
+            success = await asyncio.to_thread(write_video_sync)
             
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-            fps = 10.0  # 默认10 FPS
-            video_writer = cv2.VideoWriter(
-                str(temp_path),
-                fourcc,
-                fps,
-                (width, height)
-            )
-            
-            if not video_writer.isOpened():
-                logger.error("无法创建临时视频写入器")
+            if not success:
                 return None
             
-            # 写入所有帧
-            for frame in self.frames:
-                video_writer.write(frame)
-            
-            video_writer.release()
-            logger.info("临时视频写入完成")
+            logger.info(f"分段{segment_number}临时视频写入完成")
             
             # 使用ffmpeg转换为H.264格式
-            success = await self._convert_to_h264(temp_path, self.output_video_path)
+            success = await self._convert_to_h264(temp_path, segment_path)
             
             # 删除临时文件
             try:
@@ -251,22 +357,47 @@ class HistoryVideoService:
                 pass
             
             if not success:
-                logger.error("视频转换为H.264失败")
+                logger.error(f"分段{segment_number}转换为H.264失败")
+                return None
+            
+            logger.info(f"分段视频生成成功: {segment_path}")
+            return str(segment_path)
+        
+        except Exception as e:
+            logger.error(f"生成分段视频失败: {e}", exc_info=True)
+            return None
+    
+    async def _generate_output_video(self) -> Optional[str]:
+        """
+        生成最终输出视频URL(已在_process_video中生成)
+        
+        Returns:
+            输出视频URL
+        """
+        try:
+            if not self.output_video_path or not self.output_video_path.exists():
+                logger.warning("输出视频不存在")
                 return None
             
             # 生成访问URL
-            video_filename = self.output_video_path.name
-            video_url = f"{settings.VIDEO_BASE_URL}/{video_filename}"
+            video_url = f"{settings.VIDEO_BASE_URL}/{self.output_video_path.name}"
+            logger.info(f"视频输出成功: {self.output_video_path}, URL={video_url}")
             
-            logger.info(f"输出视频生成成功: {self.output_video_path}, URL={video_url}")
+            return video_url
             
-            # 清空帧列表释放内存
-            self.frames.clear()
+        except Exception as e:
+            logger.error(f"生成视频URL失败: {e}", exc_info=True)
+            return None
             
             return video_url
         
         except Exception as e:
             logger.error(f"生成输出视频失败: {e}", exc_info=True)
+            # 失败时尝试返回第一个分段
+            if self.segment_videos:
+                video_path = Path(self.segment_videos[0])
+                video_url = f"{settings.VIDEO_BASE_URL}/{video_path.name}"
+                return video_url
             return None
     
     async def _send_callback(
@@ -325,6 +456,124 @@ class HistoryVideoService:
         
         except Exception as e:
             logger.error(f"发送回调失败: {e}", exc_info=True)
+    
+    async def _merge_videos(self, segment_paths: List[str], output_path: Path) -> bool:
+        """
+        使用ffmpeg合并多个视频文件(分批合并避免文件数过多)
+        
+        Args:
+            segment_paths: 分段视频路径列表
+            output_path: 输出视频路径
+        
+        Returns:
+            是否成功
+        """
+        try:
+            logger.info(f"开始合并{len(segment_paths)}个视频文件")
+            
+            # 如果分段数量较少,直接合并
+            if len(segment_paths) <= 50:
+                return await self._merge_videos_direct(segment_paths, output_path)
+            
+            # 分段数量过多,分批合并
+            logger.info(f"分段数量过多({len(segment_paths)}个),采用分批合并策略")
+            
+            batch_size = 50  # 每批50个
+            intermediate_files = []
+            
+            # 第一阶段: 分批合并
+            for i in range(0, len(segment_paths), batch_size):
+                batch = segment_paths[i:i + batch_size]
+                batch_num = i // batch_size + 1
+                
+                # 生成中间文件路径
+                intermediate_path = output_path.with_name(
+                    f"{output_path.stem}_batch{batch_num}{output_path.suffix}"
+                )
+                
+                logger.info(f"合并批次{batch_num}: {len(batch)}个分段 -> {intermediate_path.name}")
+                
+                success = await self._merge_videos_direct(batch, intermediate_path)
+                if not success:
+                    logger.error(f"批次{batch_num}合并失败")
+                    return False
+                
+                intermediate_files.append(str(intermediate_path))
+            
+            # 第二阶段: 合并所有批次文件
+            logger.info(f"合并{len(intermediate_files)}个批次文件为最终视频")
+            success = await self._merge_videos_direct(intermediate_files, output_path)
+            
+            # 删除中间文件
+            for intermediate_file in intermediate_files:
+                try:
+                    Path(intermediate_file).unlink()
+                    logger.debug(f"已删除中间文件: {intermediate_file}")
+                except Exception as e:
+                    logger.warning(f"删除中间文件失败: {intermediate_file}, {e}")
+            
+            return success
+        
+        except Exception as e:
+            logger.error(f"合并视频异常: {e}", exc_info=True)
+            return False
+    
+    async def _merge_videos_direct(self, segment_paths: List[str], output_path: Path) -> bool:
+        """
+        直接合并视频文件(内部方法)
+        
+        Args:
+            segment_paths: 分段视频路径列表
+            output_path: 输出视频路径
+        
+        Returns:
+            是否成功
+        """
+        try:
+            # 创建ffmpeg输入文件列表
+            list_file = output_path.with_suffix('.txt')
+            with open(list_file, 'w') as f:
+                for segment_path in segment_paths:
+                    # 使用绝对路径避免路径问题
+                    abs_path = Path(segment_path).resolve()
+                    f.write(f"file '{abs_path}'\n")
+            
+            # 构造ffmpeg命令(使用concat demuxer)
+            cmd = [
+                'ffmpeg',
+                '-f', 'concat',
+                '-safe', '0',
+                '-i', str(list_file),
+                '-c', 'copy',  # 直接复制流,不重新编码(快速)
+                '-y',
+                str(output_path)
+            ]
+            
+            # 执行ffmpeg命令
+            process = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE
+            )
+            
+            stdout, stderr = await process.communicate()
+            
+            # 删除临时列表文件
+            try:
+                list_file.unlink()
+            except:
+                pass
+            
+            if process.returncode == 0:
+                logger.info(f"视频合并成功: {output_path}")
+                return True
+            else:
+                logger.error(f"视频合并失败: {stderr.decode()}")
+                return False
+        
+        except Exception as e:
+            logger.error(f"合并视频异常: {e}", exc_info=True)
+            return False
     
     async def _convert_to_h264(self, input_path: Path, output_path: Path) -> bool:
         """
@@ -390,3 +639,32 @@ class HistoryVideoService:
                 logger.info(f"临时文件已删除: {self.temp_video_path}")
         except Exception as e:
             logger.error(f"清理临时文件失败: {e}")
+    
+    async def emergency_stop(self):
+        """
+        紧急停止处理
+        
+        当系统内存超过危险阈值时被调用
+        """
+        logger.critical(f"🚨 历史视频处理紧急停止: task_id={self.task_id}")
+        
+        self.is_emergency_stopped = True
+        
+        # 清空帧缓存
+        if self.segment_frames:
+            logger.warning(f"清空分段帧缓存: {len(self.segment_frames)}帧")
+            self.segment_frames.clear()
+            gc.collect()
+        
+        # 清理检测引擎
+        if self.detection_engine:
+            try:
+                await self.detection_engine.cleanup()
+            except:
+                pass
+        
+        # 取消注册回调
+        emergency_guard = get_emergency_guard()
+        emergency_guard.unregister_cleanup_callback(f"history_video_{self.task_id}")
+        
+        logger.critical(f"✅ 历史视频处理已紧急停止: task_id={self.task_id}")

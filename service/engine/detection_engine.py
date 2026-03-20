@@ -13,8 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 import os
 import cv2
 import yaml
+import asyncio
 import numpy as np
 from typing import Optional, Tuple, Dict, Any
+from concurrent.futures import ThreadPoolExecutor
 
 from service.core.logger import get_logger
 from service.core.config import settings
@@ -23,18 +25,26 @@ from service.schemas.video import CountingStats
 
 logger = get_logger("detection_engine")
 
+# 创建专用的YOLO推理线程池,避免阻塞默认线程池
+_yolo_executor = ThreadPoolExecutor(
+    max_workers=4,  # 最多4个并发推理
+    thread_name_prefix="YOLO-Worker"
+)
+
 
 class DetectionEngine:
     """检测引擎类"""
     
-    def __init__(self, config: Optional[Dict[str, Any]] = None):
+    def __init__(self, config: Optional[Dict[str, Any]] = None, task_id: str = ""):
         """
         初始化检测引擎
         
         Args:
             config: 自定义配置（可选）
+            task_id: 任务ID
         """
         self.config = config or {}
+        self.task_id = task_id
         self.initialized = False
         
         # 检测相关组件（后续初始化）
@@ -252,11 +262,16 @@ class DetectionEngine:
                 self.tracker.set_image_size((w, h))
                 self.yolo_detector.set_img_area((h, w))
             
-            # YOLO检测
-            is_crowded = self.yolo_detector.is_using_1280()
-            boxes_xyxy, scores, cls_ids, other_boxes_mask = self.yolo_detector.run_inference(frame)
+            # 将CPU/GPU密集型的YOLO推理放到专用线程池执行,避免阻塞事件循环
+            # 使用专用线程池而非默认线程池,确保WebSocket响应不被阻塞
+            loop = asyncio.get_event_loop()
+            boxes_xyxy, scores, cls_ids, other_boxes_mask = await loop.run_in_executor(
+                _yolo_executor,  # 使用专用线程池
+                self._run_yolo_inference,
+                frame
+            )
             
-            # 过滤和跟踪
+            # 过滤和跟踪(这些操作较快,可以同步执行)
             detections, xywh_original_dets = self.detection_filter.filter_boxes_nms(
                 boxes_xyxy, scores, cls_ids
             )
@@ -273,6 +288,7 @@ class DetectionEngine:
             
             # 更新统计
             self.frame_count += 1
+            is_crowded = self.yolo_detector.is_using_1280()
             
             # 定期清理过期的跟踪状态
             if self.frame_count % self.track_state_cleanup_interval == 0:
@@ -280,6 +296,7 @@ class DetectionEngine:
             
             # 构建统计信息
             stats = CountingStats(
+                task_id=self.task_id,  # 添加task_id
                 forward_count=self.pos_count,
                 backward_count=self.back_count,
                 net_count=self.pos_count - self.back_count,
@@ -293,6 +310,10 @@ class DetectionEngine:
         except Exception as e:
             logger.error(f"处理帧失败: {e}", exc_info=True)
             raise DetectionException(f"处理帧失败: {str(e)}")
+    
+    def _run_yolo_inference(self, frame: np.ndarray):
+        """在线程池中运行YOLO推理(避免阻塞事件循环)"""
+        return self.yolo_detector.run_inference(frame)
     
     def _draw_detections(self, canvas: np.ndarray, filtered_result: list):
         """绘制检测结果"""
@@ -395,6 +416,7 @@ class DetectionEngine:
     async def get_stats(self) -> CountingStats:
         """获取当前统计信息"""
         return CountingStats(
+            task_id=self.task_id,
             forward_count=self.pos_count,
             backward_count=self.back_count,
             net_count=self.pos_count - self.back_count,
