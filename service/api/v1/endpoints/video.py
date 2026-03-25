@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent.pare
 
 import asyncio
 import json
+import time
 from typing import Dict, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
@@ -195,6 +196,7 @@ async def video_stream_websocket(
                 
                 elif "bytes" in message:
                     # 二进制消息（视频帧数据）
+                    receive_timestamp = time.time()  # 立即记录接收时间
                     frame_data = message["bytes"]
                     
                     # 🔍 检查是否为JSON格式的控制消息(后端可能误发为二进制)
@@ -225,7 +227,7 @@ async def video_stream_websocket(
                     # 记录帧数据日志（只记录大小，不记录实际数据）
                     log_request("frame", stream_id, {"action": "receive_frame"}, size=len(frame_data))
                     
-                    await handle_video_frame(websocket, stream_id, frame_data, video_service)
+                    await handle_video_frame(websocket, stream_id, frame_data, video_service, receive_timestamp)
                 
                 else:
                     logger.warning(f"收到未知类型消息: stream_id={stream_id}, message={message}")
@@ -407,7 +409,8 @@ async def handle_video_frame(
     websocket: WebSocket,
     stream_id: str,
     frame_data: bytes,
-    video_service: VideoProcessingService
+    video_service: VideoProcessingService,
+    receive_timestamp: float
 ):
     """
     处理视频帧数据
@@ -424,8 +427,8 @@ async def handle_video_frame(
             logger.info(f"[跳过帧] 服务已停止,不再处理新帧: stream_id={stream_id}")
             return
         
-        # 处理视频帧并获取处理后的帧
-        processed_frame, stats = await video_service.process_frame(frame_data)
+        # 处理视频帧并获取处理后的帧(传递接收时间戳)
+        processed_frame, stats = await video_service.process_frame(frame_data, receive_timestamp)
         
         # 再次检查(处理过程中可能收到stop)
         if not video_service.is_running:

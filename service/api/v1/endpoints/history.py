@@ -17,6 +17,10 @@ logger = get_logger("history_endpoint")
 
 router = APIRouter()
 
+# 历史视频并发限制(避免多任务同时下载4GB文件导致内存爆炸)
+MAX_HISTORY_CONCURRENT = 2
+history_semaphore = asyncio.Semaphore(MAX_HISTORY_CONCURRENT)
+
 
 class HistoryVideoRequest(BaseModel):
     """历史视频处理请求模型"""
@@ -86,6 +90,15 @@ async def process_history_video(
         处理响应
     """
     try:
+        # 检查并发限制
+        if history_semaphore.locked():
+            logger.warning(f"历史视频处理已达并发上限,拒绝新任务: task_id={request.task_id}")
+            return HistoryVideoResponse(
+                success=False,
+                message=f"服务繁忙,当前有{MAX_HISTORY_CONCURRENT}个任务处理中,请稍后重试",
+                task_id=request.task_id
+            )
+        
         logger.info(f"收到历史视频处理请求: task_id={request.task_id}, video_url={request.video_url}")
         
         # 创建历史视频处理服务
@@ -95,8 +108,13 @@ async def process_history_video(
             config=request.config
         )
         
-        # 添加到后台任务异步处理
-        background_tasks.add_task(service.process)
+        # 包装处理函数,使用信号量控制并发
+        async def process_with_semaphore():
+            async with history_semaphore:
+                await service.process()
+        
+        # 添加到后台任务
+        background_tasks.add_task(process_with_semaphore)
         
         logger.info(f"历史视频处理任务已提交: task_id={request.task_id}")
         

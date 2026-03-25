@@ -135,19 +135,41 @@ class HistoryVideoService:
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             self.temp_video_path = temp_dir / f"{self.task_id}_{timestamp}_input.mp4"
             
-            # 下载视频
-            async with httpx.AsyncClient(timeout=300.0) as client:
-                response = await client.get(self.video_url)
-                
-                if response.status_code == 200:
-                    with open(self.temp_video_path, 'wb') as f:
-                        f.write(response.content)
+            # 流式下载视频(避免大文件内存溢出)
+            async with httpx.AsyncClient(timeout=600.0) as client:
+                async with client.stream('GET', self.video_url) as response:
+                    if response.status_code != 200:
+                        logger.error(f"视频下载失败: status_code={response.status_code}")
+                        return None
                     
-                    logger.info(f"视频下载成功: path={self.temp_video_path}, size={len(response.content)} bytes")
+                    file_size = 0
+                    with open(self.temp_video_path, 'wb') as f:
+                        async for chunk in response.aiter_bytes(chunk_size=1024*1024):
+                            f.write(chunk)
+                            file_size += len(chunk)
+                            if file_size % (100*1024*1024) == 0:
+                                logger.info(f"下载进度: {file_size/1024/1024:.0f}MB")
+                    
+                    logger.info(f"视频下载成功: path={self.temp_video_path}, size={file_size/1024/1024:.2f}MB")
+                    
+                    # 立即验证下载的视频文件
+                    cap = cv2.VideoCapture(str(self.temp_video_path))
+                    if cap.isOpened():
+                        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                        fps = cap.get(cv2.CAP_PROP_FPS)
+                        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                        duration = total_frames / fps if fps > 0 else 0
+                        cap.release()
+                        
+                        logger.info(f"📹 下载视频验证: 帧数={total_frames}, FPS={fps}, 分辨率={width}x{height}, 时长={duration:.2f}秒")
+                        
+                        if total_frames == 0:
+                            logger.error("⚠️ 下载的视频帧数为0,可能文件损坏!")
+                    else:
+                        logger.error("⚠️ 下载的视频无法打开,可能文件损坏!")
+                    
                     return self.temp_video_path
-                else:
-                    logger.error(f"视频下载失败: status_code={response.status_code}")
-                    return None
         
         except Exception as e:
             logger.error(f"下载视频异常: {e}", exc_info=True)
@@ -213,6 +235,11 @@ class HistoryVideoService:
                 ret, frame = cap.read()
                 
                 if not ret:
+                    # 详细记录为什么停止
+                    logger.info(f"cap.read()返回False: 已读取{frame_count}帧/{total_frames}帧 ({frame_count*100/total_frames:.1f}%)")
+                    if frame_count < total_frames * 0.9:
+                        logger.warning(f"⚠️ 视频提前结束! 预期{total_frames}帧,实际仅读取{frame_count}帧")
+                        logger.warning(f"可能原因: 1)下载不完整 2)视频文件损坏 3)编码问题")
                     break
                 
                 frame_count += 1
@@ -589,14 +616,16 @@ class HistoryVideoService:
         try:
             logger.info(f"使用ffmpeg转换为H.264: {input_path} -> {output_path}")
             
-            # 构造ffmpeg命令
+            # 构造ffmpeg命令(Web播放优化)
             cmd = [
                 'ffmpeg',
                 '-i', str(input_path),
-                '-c:v', 'libx264',  # 使用H.264编码器
-                '-preset', 'fast',  # 编码速度（fast/medium/slow）
-                '-crf', '23',  # 质量参数（18-28，越小质量越好）
-                '-y',  # 覆盖输出文件
+                '-c:v', 'libx264',
+                '-preset', 'medium',
+                '-crf', '25',
+                '-movflags', '+faststart',  # moov box前置,支持流式播放
+                '-pix_fmt', 'yuv420p',
+                '-y',
                 str(output_path)
             ]
             
@@ -650,8 +679,8 @@ class HistoryVideoService:
         
         self.is_emergency_stopped = True
         
-        # 清空帧缓存
-        if self.segment_frames:
+        # 清空帧缓存(如果存在)
+        if hasattr(self, 'segment_frames') and self.segment_frames:
             logger.warning(f"清空分段帧缓存: {len(self.segment_frames)}帧")
             self.segment_frames.clear()
             gc.collect()

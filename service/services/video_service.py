@@ -15,6 +15,7 @@ import httpx
 import subprocess
 import tempfile
 import gc  # 添加垃圾回收
+import time  # 添加时间戳记录
 from typing import Optional, Tuple, Dict, Any, List
 from datetime import datetime
 from pathlib import Path
@@ -55,7 +56,7 @@ class VideoProcessingService:
         self.frames: List[np.ndarray] = []  # 保存处理后的帧
         self.video_writer: Optional[cv2.VideoWriter] = None
         self.video_path: Optional[Path] = None
-        self.fps: float = 10.0  # 默认帧率
+        self.fps: float = 25.0  # 默认帧率(调整为25fps以匹配海康威视设备)
         
         # 内存优化相关
         self.max_frames = settings.MAX_FRAMES_IN_MEMORY
@@ -64,6 +65,12 @@ class VideoProcessingService:
         self.segment_count = 0
         self.video_urls: List[str] = []  # 保存所有生成的视频片段URL
         self.last_cleanup_time = datetime.now()
+        
+        # 帧率和质量监控(用于分析输入视频特征)
+        self.frame_receive_times: List[float] = []  # 记录帧接收时间
+        self.first_frame_time: Optional[float] = None
+        self.input_frame_sizes: List[int] = []  # 记录输入帧大小
+        self.input_frame_resolutions: List[Tuple[int, int]] = []  # 记录输入帧分辨率
         
         # 后台任务追踪
         self.background_tasks: List[asyncio.Task] = []
@@ -134,6 +141,10 @@ class VideoProcessingService:
                     await asyncio.gather(*pending_tasks, return_exceptions=True)
                     logger.info("所有后台任务已完成")
             
+            # 📊 输出完整的输入视频统计
+            if len(self.frame_receive_times) >= 2:
+                self._log_final_input_stats()
+            
             # 获取最终统计数据
             final_stats = None
             if self.detection_engine:
@@ -158,7 +169,8 @@ class VideoProcessingService:
     
     async def process_frame(
         self,
-        frame_data: bytes
+        frame_data: bytes,
+        receive_timestamp: Optional[float] = None
     ) -> Tuple[Optional[bytes], Optional[CountingStats]]:
         """
         处理视频帧
@@ -187,6 +199,27 @@ class VideoProcessingService:
             if frame is None:
                 logger.warning("帧解码失败")
                 return None, None
+            
+            # 📊 监控输入帧特征(所有帧)
+            current_time = receive_timestamp if receive_timestamp else time.time()
+            
+            # 记录接收时间
+            if self.first_frame_time is None:
+                self.first_frame_time = current_time
+            self.frame_receive_times.append(current_time - self.first_frame_time)
+            
+            # 记录帧大小(前1000帧)
+            if len(self.input_frame_sizes) < 1000:
+                self.input_frame_sizes.append(len(frame_data))
+            
+            # 记录分辨率(只记录第一帧)
+            if not self.input_frame_resolutions:
+                height, width = frame.shape[:2]
+                self.input_frame_resolutions.append((width, height))
+            
+            # 每50帧输出一次统计
+            if self.frame_count > 0 and (self.frame_count + 1) % 50 == 0:
+                self._log_input_stats()
             
             # 使用检测引擎处理帧
             processed_frame, stats = await self.detection_engine.process_frame(frame)
@@ -251,6 +284,145 @@ class VideoProcessingService:
             return None
         
         return await self.detection_engine.get_stats()
+    
+    def _log_input_stats(self):
+        """输出输入视频帧的统计信息"""
+        try:
+            if len(self.frame_receive_times) < 2:
+                return
+            
+            # 计算实际接收帧率
+            elapsed = self.frame_receive_times[-1] - self.frame_receive_times[0]
+            frame_count = len(self.frame_receive_times)
+            actual_fps = (frame_count - 1) / elapsed if elapsed > 0 else 0
+            
+            # 计算帧间隔统计
+            intervals = [
+                self.frame_receive_times[i+1] - self.frame_receive_times[i]
+                for i in range(len(self.frame_receive_times)-1)
+            ]
+            avg_interval = np.mean(intervals) if intervals else 0
+            std_interval = np.std(intervals) if intervals else 0
+            
+            # 帧大小统计
+            avg_size = np.mean(self.input_frame_sizes) if self.input_frame_sizes else 0
+            
+            # 分辨率统计
+            resolution = self.input_frame_resolutions[0] if self.input_frame_resolutions else (0, 0)
+            
+            logger.info("=" * 60)
+            logger.info(f"📊 输入视频帧统计 (前{frame_count}帧)")
+            logger.info(f"  实际接收帧率: {actual_fps:.2f} fps")
+            logger.info(f"  平均帧间隔: {avg_interval*1000:.2f} ms")
+            logger.info(f"  帧间隔标准差: {std_interval*1000:.2f} ms")
+            logger.info(f"  间隔稳定性: {'✅ 稳定' if std_interval < 0.05 else '⚠️ 波动较大'}")
+            logger.info(f"  分辨率: {resolution[0]}x{resolution[1]}")
+            logger.info(f"  平均帧大小: {avg_size/1024:.2f} KB")
+            logger.info(f"  估算码率: {(avg_size * actual_fps * 8 / 1024 / 1024):.2f} Mbps")
+            logger.info("=" * 60)
+        except Exception as e:
+            logger.warning(f"输出输入帧统计失败: {e}")
+    
+    def _log_input_stats(self):
+        """输出输入视频帧的统计信息"""
+        try:
+            if len(self.frame_receive_times) < 2:
+                return
+            
+            # 计算实际接收帧率
+            elapsed = self.frame_receive_times[-1] - self.frame_receive_times[0]
+            frame_count = len(self.frame_receive_times)
+            actual_fps = (frame_count - 1) / elapsed if elapsed > 0 else 0
+            
+            # 计算帧间隔统计
+            intervals = [
+                self.frame_receive_times[i+1] - self.frame_receive_times[i]
+                for i in range(len(self.frame_receive_times)-1)
+            ]
+            avg_interval = np.mean(intervals) if intervals else 0
+            std_interval = np.std(intervals) if intervals else 0
+            
+            # 帧大小统计
+            avg_size = np.mean(self.input_frame_sizes) if self.input_frame_sizes else 0
+            
+            # 分辨率统计
+            resolution = self.input_frame_resolutions[0] if self.input_frame_resolutions else (0, 0)
+            
+            logger.info("=" * 60)
+            logger.info(f"📊 输入视频帧统计 (前{frame_count}帧)")
+            logger.info(f"  实际接收帧率: {actual_fps:.2f} fps")
+            logger.info(f"  平均帧间隔: {avg_interval*1000:.2f} ms")
+            logger.info(f"  帧间隔标准差: {std_interval*1000:.2f} ms")
+            logger.info(f"  间隔稳定性: {'✅ 稳定' if std_interval < 0.05 else '⚠️ 波动较大'}")
+            logger.info(f"  分辨率: {resolution[0]}x{resolution[1]}")
+            logger.info(f"  平均帧大小: {avg_size/1024:.2f} KB")
+            logger.info(f"  估算码率: {(avg_size * actual_fps * 8 / 1024 / 1024):.2f} Mbps")
+            logger.info("=" * 60)
+        except Exception as e:
+            logger.warning(f"输出输入帧统计失败: {e}")
+    
+    def _log_final_input_stats(self):
+        """在stop时输出完整的输入视频统计"""
+        try:
+            if len(self.frame_receive_times) < 2:
+                return
+            
+            # 计算实际接收帧率
+            total_elapsed = self.frame_receive_times[-1] - self.frame_receive_times[0]
+            total_frames = len(self.frame_receive_times)
+            actual_fps = (total_frames - 1) / total_elapsed if total_elapsed > 0 else 0
+            
+            # 帧间隔统计
+            intervals = [
+                self.frame_receive_times[i+1] - self.frame_receive_times[i]
+                for i in range(len(self.frame_receive_times)-1)
+            ]
+            avg_interval = np.mean(intervals) if intervals else 0
+            min_interval = np.min(intervals) if intervals else 0
+            max_interval = np.max(intervals) if intervals else 0
+            std_interval = np.std(intervals) if intervals else 0
+            
+            # 帧大小统计
+            avg_size = np.mean(self.input_frame_sizes) if self.input_frame_sizes else 0
+            min_size = np.min(self.input_frame_sizes) if self.input_frame_sizes else 0
+            max_size = np.max(self.input_frame_sizes) if self.input_frame_sizes else 0
+            
+            # 分辨率
+            resolution = self.input_frame_resolutions[0] if self.input_frame_resolutions else (0, 0)
+            
+            logger.info("\n" + "=" * 80)
+            logger.info("📊 【输入视频完整分析报告】")
+            logger.info("=" * 80)
+            logger.info(f"📹 基本信息:")
+            logger.info(f"  Stream ID: {self.stream_id}")
+            logger.info(f"  总接收帧数: {self.frame_count}")
+            logger.info(f"  监控采样帧数: {total_frames}")
+            logger.info(f"  分辨率: {resolution[0]}x{resolution[1]}")
+            logger.info(f"  总时长: {total_elapsed:.2f} 秒")
+            logger.info("")
+            logger.info(f"⏱️  帧率分析:")
+            logger.info(f"  实际接收帧率: {actual_fps:.2f} fps")
+            logger.info(f"  输出视频帧率: {self.fps:.2f} fps")
+            if abs(actual_fps - self.fps) > 1.0:
+                logger.warning(f"  ⚠️ 输入输出帧率不匹配! 视频播放速度将是 {self.fps/actual_fps:.2f}x")
+            else:
+                logger.info(f"  ✅ 输入输出帧率匹配")
+            logger.info("")
+            logger.info(f"📊 帧间隔分析:")
+            logger.info(f"  平均间隔: {avg_interval*1000:.2f} ms")
+            logger.info(f"  最小间隔: {min_interval*1000:.2f} ms")
+            logger.info(f"  最大间隔: {max_interval*1000:.2f} ms")
+            logger.info(f"  标准差: {std_interval*1000:.2f} ms")
+            logger.info(f"  稳定性评估: {'✅ 非常稳定' if std_interval < 0.02 else '✅ 稳定' if std_interval < 0.05 else '⚠️ 波动较大'}")
+            logger.info("")
+            logger.info(f"💾 数据大小:")
+            logger.info(f"  平均每帧: {avg_size/1024:.2f} KB")
+            logger.info(f"  最小帧: {min_size/1024:.2f} KB")
+            logger.info(f"  最大帧: {max_size/1024:.2f} KB")
+            logger.info(f"  估算码率: {(avg_size * actual_fps * 8 / 1024 / 1024):.2f} Mbps")
+            logger.info("=" * 80 + "\n")
+        except Exception as e:
+            logger.warning(f"输出最终输入帧统计失败: {e}")
     
     async def cleanup(self):
         """清理资源"""
@@ -480,14 +652,16 @@ class VideoProcessingService:
         try:
             logger.info(f"使用ffmpeg转换为H.264: {input_path} -> {output_path}")
             
-            # 构造ffmpeg命令
+            # 构造ffmpeg命令(Web播放优化)
             cmd = [
                 'ffmpeg',
                 '-i', str(input_path),
-                '-c:v', 'libx264',  # 使用H.264编码器
-                '-preset', 'fast',  # 编码速度（fast/medium/slow）
-                '-crf', '23',  # 质量参数（18-28，越小质量越好）
-                '-y',  # 覆盖输出文件
+                '-c:v', 'libx264',
+                '-preset', 'medium',
+                '-crf', '25',
+                '-movflags', '+faststart',  # moov box前置,支持流式播放
+                '-pix_fmt', 'yuv420p',
+                '-y',
                 str(output_path)
             ]
             
@@ -537,14 +711,14 @@ class VideoProcessingService:
             # 生成合并后的视频文件名
             timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
             merged_filename = f"{self.stream_id}_{timestamp}_merged.mp4"
-            merged_path = Path(settings.VIDEO_OUTPUT_DIR) / merged_filename
+            merged_path = (Path(settings.VIDEO_OUTPUT_DIR) / merged_filename).resolve().absolute()
             
             # 提取所有分段的本地路径
             segment_paths = []
             for video_url in self.video_urls:
                 filename = video_url.split('/')[-1]
                 video_path = Path(settings.VIDEO_OUTPUT_DIR) / filename
-                segment_paths.append(str(video_path.absolute()))
+                segment_paths.append(str(video_path.resolve().absolute()))
             
             logger.info(f"开始合并{len(segment_paths)}个视频分段...")
             
@@ -650,7 +824,8 @@ class VideoProcessingService:
                 
                 success = await self._merge_videos_direct(batch, intermediate_path)
                 if success:
-                    intermediate_files.append(str(intermediate_path))
+                    # 确保使用绝对路径,避免路径重复
+                    intermediate_files.append(str(intermediate_path.resolve().absolute()))
                 else:
                     logger.error(f"批次{batch_num}合并失败")
                     # 清理已生成的中间文件
