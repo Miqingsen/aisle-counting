@@ -78,6 +78,12 @@ class VideoProcessingService:
         # 内存监控
         self.memory_monitor = get_memory_monitor()
         
+        # 异常帧保存
+        self.abnormal_frames: List[Tuple[np.ndarray, str]] = []  # (帧, OCR时间戳)
+        self.max_abnormal_frames = 10  # 最多保存10张异常帧
+        self.abnormal_frame_interval = 2.0  # 异常帧保存间隔(秒)
+        self.last_abnormal_frame_time: Optional[float] = None  # 上次保存异常帧的时间
+        
         logger.info(f"初始化视频处理服务: stream_id={stream_id}, max_frames={self.max_frames}")
         self.memory_monitor.log_memory_usage("初始化完成")
     
@@ -154,12 +160,16 @@ class VideoProcessingService:
             # 生成最终视频（包含剩余帧和合并）
             video_url = await self._generate_video()
             
+            # 保存异常帧
+            img_urls = await self._save_abnormal_frames()
+            
             # 调用回调接口（使用stream_id作为taskId）
             if video_url:
                 await self._send_callback(
                     task_id=self.stream_id,  # 直接使用stream_id作为taskId
                     count_actual=final_stats.net_count if final_stats else 0,
-                    video_url=video_url
+                    video_url=video_url,
+                    img_urls=img_urls
                 )
             
             logger.info(f"视频处理服务已停止: stream_id={self.stream_id}")
@@ -223,6 +233,24 @@ class VideoProcessingService:
             
             # 使用检测引擎处理帧
             processed_frame, stats = await self.detection_engine.process_frame(frame)
+            
+            # 检查遮挡并保存异常帧(带检测框的处理后帧,更便于分析)
+            if self.detection_engine.get_occlusion_status():
+                # 时间间隔过滤:避免连续遮挡时保存大量重复帧
+                should_save = False
+                if len(self.abnormal_frames) < self.max_abnormal_frames:
+                    if self.last_abnormal_frame_time is None:
+                        should_save = True
+                    else:
+                        time_since_last = current_time - self.last_abnormal_frame_time
+                        if time_since_last >= self.abnormal_frame_interval:
+                            should_save = True
+                
+                if should_save:
+                    ocr_text = f"frame_{self.frame_count}"
+                    self.abnormal_frames.append((processed_frame.copy(), ocr_text))
+                    self.last_abnormal_frame_time = current_time
+                    logger.info(f"保存异常帧(带检测框): 第{self.frame_count}帧, 当前异常帧数={len(self.abnormal_frames)}")
             
             # 更新帧计数
             self.frame_count += 1
@@ -853,6 +881,46 @@ class VideoProcessingService:
         except Exception as e:
             logger.error(f"分批合并失败: {e}", exc_info=True)
             return False
+    
+    async def _save_abnormal_frames(self) -> List[str]:
+        """
+        保存异常帧到文件
+        
+        Returns:
+            List[str]: 异常帧URL列表
+        """
+        if not self.abnormal_frames:
+            return []
+        
+        try:
+            # 创建异常图片输出目录
+            abnormal_dir = Path(settings.VIDEO_OUTPUT_DIR) / "abnormal_frames"
+            abnormal_dir.mkdir(parents=True, exist_ok=True)
+            
+            img_urls = []
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            
+            for idx, (frame, ocr_text) in enumerate(self.abnormal_frames):
+                # 生成文件名
+                filename = f"{self.stream_id}_{timestamp}_abnormal_{idx+1}.jpg"
+                img_path = abnormal_dir / filename
+                
+                # 保存图片(压缩质量85)
+                cv2.imwrite(str(img_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                
+                # 生成URL(使用公网地址)
+                base_url = f"http://{settings.PUBLIC_HOST}:{settings.PORT}"
+                img_url = f"{base_url}/videos/abnormal_frames/{filename}"
+                img_urls.append(img_url)
+                
+                logger.info(f"保存异常帧: {filename}, OCR={ocr_text}")
+            
+            logger.info(f"异常帧保存完成: 共{len(img_urls)}张")
+            return img_urls
+        
+        except Exception as e:
+            logger.error(f"保存异常帧失败: {e}", exc_info=True)
+            return []
     
     async def _send_callback(
         self,

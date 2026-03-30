@@ -64,6 +64,10 @@ class DetectionEngine:
         self.max_tracked_objects = 500  # 最大跟踪对象数
         self.track_state_cleanup_interval = 100  # 每N帧清理一次过期跟踪状态
         
+        # 遮挡检测相关
+        self.occlusion_detected = False  # 当前帧是否检测到遮挡
+        self.ocr_crop_region = None  # OCR裁剪区域
+        
         # 配置参数（从yaml加载）
         self.cfg = None
         self.ref_line_points = None
@@ -219,6 +223,10 @@ class DetectionEngine:
             else:
                 raise ValueError("ref_line.positive_cross_direction 参数配置错误！")
             
+            # 加载OCR裁剪区域配置
+            ocr_cfg = self.cfg.get("OCR_detector", {})
+            self.ocr_crop_region = tuple(ocr_cfg.get("crop_region", (760, 69, 271, 72)))
+            
             logger.info("配置文件加载成功")
         
         except Exception as e:
@@ -281,6 +289,15 @@ class DetectionEngine:
             filtered_result = self.detection_filter.filter_tracked_and_cleanup(
                 tracked, self.tracker, self.frame_count + 1
             )
+            
+            # 检测遮挡
+            self.occlusion_detected = self.tracker.get_occlusion_det()
+            if self.occlusion_detected and self.ocr_recognizer:
+                try:
+                    ocr_text = self.ocr_recognizer.extract_text_from_region(frame, self.ocr_crop_region)
+                    logger.warning(f"⚠️ 检测到遮挡! OCR时间戳: {ocr_text}")
+                except Exception as e:
+                    logger.warning(f"⚠️ 检测到遮挡! OCR识别失败: {e}")
             
             # 绘制结果
             canvas = frame.copy()
@@ -424,6 +441,15 @@ class DetectionEngine:
             is_crowded=self.yolo_detector.is_using_1280() if self.yolo_detector else False,
             frame_count=self.frame_count
         )
+    
+    def get_occlusion_status(self) -> bool:
+        """
+        获取当前帧是否检测到遮挡
+        
+        Returns:
+            bool: True表示检测到遮挡,False表示无遮挡
+        """
+        return self.occlusion_detected
     
     async def cleanup(self):
         """清理资源"""

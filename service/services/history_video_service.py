@@ -11,7 +11,7 @@ import asyncio
 import subprocess
 import gc
 from pathlib import Path
-from typing import Optional, Dict, Any, List
+from typing import Optional, Dict, Any, List, Tuple
 from datetime import datetime
 import tempfile
 
@@ -63,6 +63,13 @@ class HistoryVideoService:
         self.output_video_path: Optional[Path] = None
         self.temp_video_path: Optional[Path] = None
         
+        # 异常帧保存
+        self.abnormal_frames: List[Tuple[np.ndarray, str]] = []  # (帧, OCR时间戳)
+        self.max_abnormal_frames = 10  # 最多保存10张异常帧
+        self.abnormal_frame_interval = 2.0  # 异常帧保存间隔(秒)
+        self.last_abnormal_frame_time: Optional[float] = None  # 上次保存异常帧的时间
+        self.video_start_time: Optional[float] = None  # 视频处理开始时间
+        
         logger.info(f"初始化历史视频处理服务: task_id={task_id}, video_url={video_url}")
         self.memory_monitor.log_memory_usage("初始化完成")
         
@@ -97,11 +104,15 @@ class HistoryVideoService:
             if self.detection_engine:
                 await self.detection_engine.cleanup()
             
+            # 5.5. 保存异常帧
+            img_urls = await self._save_abnormal_frames()
+            
             # 6. 发送回调
             if output_video_url:
                 await self._send_callback(
                     count_actual=final_stats.net_count if final_stats else 0,
-                    video_url=output_video_url
+                    video_url=output_video_url,
+                    img_urls=img_urls
                 )
             
             # 7. 清理临时文件
@@ -203,6 +214,10 @@ class HistoryVideoService:
             
             logger.info(f"视频信息: 总帧数={total_frames}, FPS={fps}, 分辨率={width}x{height}")
             
+            # 初始化视频处理开始时间
+            import time
+            self.video_start_time = time.time()
+            
             # 创建视频写入器(一次性写入,但定期flush)
             output_path = self.output_dir / f"{self.task_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
             temp_path = output_path.with_suffix('.temp.mp4')
@@ -251,6 +266,30 @@ class HistoryVideoService:
                 
                 # 使用检测引擎处理帧
                 processed_frame, stats = await self.detection_engine.process_frame(frame)
+                
+                # 检查遮挡并保存异常帧(时间间隔过滤)
+                if self.detection_engine.get_occlusion_status():
+                    # 时间间隔过滤:避免连续遮挡时保存大量重复帧
+                    should_save = False
+                    if len(self.abnormal_frames) < self.max_abnormal_frames:
+                        current_time = time.time()
+                        elapsed = current_time - self.video_start_time
+                        
+                        if self.last_abnormal_frame_time is None:
+                            should_save = True
+                        else:
+                            time_since_last = elapsed - self.last_abnormal_frame_time
+                            if time_since_last >= self.abnormal_frame_interval:
+                                should_save = True
+                    
+                    if should_save:
+                        ocr_text = f"frame_{frame_count}"
+                        # 历史视频保存原始帧(需要在process前备份)
+                        # 这里保存处理后的帧,因为frame已被处理
+                        self.abnormal_frames.append((processed_frame.copy(), ocr_text))
+                        self.last_abnormal_frame_time = elapsed
+                        logger.info(f"保存异常帧(带检测框): 第{frame_count}帧, 间隔={elapsed:.1f}s, 当前异常帧数={len(self.abnormal_frames)}")
+                
                 del frame
                 
                 # 直接写入视频文件
@@ -483,6 +522,46 @@ class HistoryVideoService:
         
         except Exception as e:
             logger.error(f"发送回调失败: {e}", exc_info=True)
+    
+    async def _save_abnormal_frames(self) -> List[str]:
+        """
+        保存异常帧到文件
+        
+        Returns:
+            List[str]: 异常帧URL列表
+        """
+        if not self.abnormal_frames:
+            return []
+        
+        try:
+            # 创建异常图片输出目录
+            abnormal_dir = Path(settings.VIDEO_OUTPUT_DIR) / "abnormal_frames"
+            abnormal_dir.mkdir(parents=True, exist_ok=True)
+            
+            img_urls = []
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            
+            for idx, (frame, ocr_text) in enumerate(self.abnormal_frames):
+                # 生成文件名
+                filename = f"{self.task_id}_{timestamp}_abnormal_{idx+1}.jpg"
+                img_path = abnormal_dir / filename
+                
+                # 保存图片(压缩质量85)
+                cv2.imwrite(str(img_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+                
+                # 生成URL(使用公网地址)
+                base_url = f"http://{settings.PUBLIC_HOST}:{settings.PORT}"
+                img_url = f"{base_url}/videos/abnormal_frames/{filename}"
+                img_urls.append(img_url)
+                
+                logger.info(f"保存异常帧: {filename}, OCR={ocr_text}")
+            
+            logger.info(f"异常帧保存完成: 共{len(img_urls)}张")
+            return img_urls
+        
+        except Exception as e:
+            logger.error(f"保存异常帧失败: {e}", exc_info=True)
+            return []
     
     async def _merge_videos(self, segment_paths: List[str], output_path: Path) -> bool:
         """

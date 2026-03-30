@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     HOST: str = Field(default="0.0.0.0", description="服务器监听地址")
     PORT: int = Field(default=8000, description="服务器端口")
     WORKERS: int = Field(default=1, description="工作进程数")
+    PUBLIC_HOST: str = Field(default="192.168.3.159", description="公网访问地址(用于生成URL)")
     
     # ==================== CORS配置 ====================
     CORS_ORIGINS: List[str] = Field(
