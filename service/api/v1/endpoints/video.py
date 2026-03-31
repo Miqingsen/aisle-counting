@@ -20,6 +20,7 @@ from service.core.exceptions import WebSocketException
 from service.schemas.video import WebSocketMessage, CountingStats
 from service.services.video_service import VideoProcessingService
 from service.utils import get_concurrency_manager
+from service.utils.progress_manager import get_progress_manager
 
 # 导入调试日志功能
 try:
@@ -447,9 +448,19 @@ async def handle_video_frame(
         if stats and stats.frame_count % 30 == 0:
             logger.info(f"[统计信息] stream_id={stream_id}, frame_count={stats.frame_count}, task_id={stats.task_id}")
             
+            # 获取当前进度
+            progress_mgr = get_progress_manager()
+            task_progress = progress_mgr.get_progress(stats.task_id)
+            
+            # 构建stats数据并添加进度信息
+            stats_data = stats.model_dump(mode='json', by_alias=True)
+            if task_progress:
+                stats_data['progress'] = task_progress.processed_frames
+                stats_data['progressStatus'] = task_progress.status.value
+            
             message = WebSocketMessage(
                 type="stats",
-                data=stats.model_dump(mode='json', by_alias=True)  # 使用别名输出taskId
+                data=stats_data
             )
             await websocket.send_json(message.model_dump(mode='json'))
     

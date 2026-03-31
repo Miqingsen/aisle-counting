@@ -5,6 +5,7 @@ Pydantic数据模型模块
 
 from .common import ResponseModel, ErrorResponse
 from .video import VideoStreamRequest, VideoStreamResponse, CountingStats
+from .progress import TaskType, TaskStatus, TaskProgress, ProgressResponse
 
 __all__ = [
     "ResponseModel",
@@ -12,4 +13,8 @@ __all__ = [
     "VideoStreamRequest",
     "VideoStreamResponse",
     "CountingStats",
+    "TaskType",
+    "TaskStatus",
+    "TaskProgress",
+    "ProgressResponse",
 ]

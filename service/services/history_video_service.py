@@ -20,8 +20,10 @@ from service.core.config import Settings
 from service.core.exceptions import VideoStreamException
 from service.engine.detection_engine import DetectionEngine
 from service.schemas.video import CountingStats
+from service.schemas.progress import TaskType, TaskStatus, TaskStage
 from service.utils.memory_monitor import MemoryMonitor
 from service.utils.emergency_memory_guard import get_emergency_guard
+from service.utils.progress_manager import get_progress_manager
 
 logger = get_logger("history_video_service")
 settings = Settings()
@@ -70,6 +72,9 @@ class HistoryVideoService:
         self.last_abnormal_frame_time: Optional[float] = None  # 上次保存异常帧的时间
         self.video_start_time: Optional[float] = None  # 视频处理开始时间
         
+        # 进度管理
+        self.progress_mgr = get_progress_manager()
+        
         logger.info(f"初始化历史视频处理服务: task_id={task_id}, video_url={video_url}")
         self.memory_monitor.log_memory_usage("初始化完成")
         
@@ -85,14 +90,47 @@ class HistoryVideoService:
         try:
             logger.info(f"开始处理历史视频: task_id={self.task_id}")
             
+            # 创建进度记录
+            self.progress_mgr.create_task(
+                task_id=self.task_id,
+                task_type=TaskType.HISTORY
+            )
+            
             # 1. 下载视频文件
+            self.progress_mgr.update_progress(
+                task_id=self.task_id,
+                stage=TaskStage.VIDEO_CREATION,
+                stage_progress=0.0,
+                overall_progress=0.0,
+                status=TaskStatus.PROCESSING,
+                message="视频下载中"
+            )
+            
             video_path = await self._download_video()
             if not video_path:
                 raise VideoStreamException("视频下载失败")
             
+            self.progress_mgr.update_progress(
+                task_id=self.task_id,
+                stage=TaskStage.VIDEO_CREATION,
+                stage_progress=100.0,
+                overall_progress=50.0,
+                status=TaskStatus.PROCESSING,
+                message="视频下载完成"
+            )
+            
             # 2. 初始化检测引擎(传入task_id)
             self.detection_engine = DetectionEngine(self.config, task_id=self.task_id)
             await self.detection_engine.initialize()
+            
+            self.progress_mgr.update_progress(
+                task_id=self.task_id,
+                stage=TaskStage.ALGORITHM_PROCESSING,
+                stage_progress=0.0,
+                overall_progress=50.0,
+                status=TaskStatus.PROCESSING,
+                message="算法处理开始"
+            )
             
             # 3. 处理视频
             final_stats = await self._process_video(video_path)
@@ -114,6 +152,18 @@ class HistoryVideoService:
                     video_url=output_video_url,
                     img_urls=img_urls
                 )
+                
+                # 标记任务完成
+                self.progress_mgr.complete_task(
+                    task_id=self.task_id,
+                    message="历史视频处理完成"
+                )
+            else:
+                # 视频生成失败
+                self.progress_mgr.fail_task(
+                    task_id=self.task_id,
+                    message="输出视频生成失败"
+                )
             
             # 7. 清理临时文件
             self._cleanup_temp_files()
@@ -122,6 +172,11 @@ class HistoryVideoService:
         
         except Exception as e:
             logger.error(f"处理历史视频失败: task_id={self.task_id}, error={e}", exc_info=True)
+            # 标记任务失败
+            self.progress_mgr.fail_task(
+                task_id=self.task_id,
+                message=f"处理失败: {str(e)}"
+            )
             # 发送失败回调
             await self._send_callback(
                 count_actual=0,
@@ -214,6 +269,10 @@ class HistoryVideoService:
             
             logger.info(f"视频信息: 总帧数={total_frames}, FPS={fps}, 分辨率={width}x{height}")
             
+            task = self.progress_mgr.get_progress(self.task_id)
+            if task:
+                task.total_frames = total_frames
+            
             # 初始化视频处理开始时间
             import time
             self.video_start_time = time.time()
@@ -301,10 +360,22 @@ class HistoryVideoService:
                 
                 # 每100帧记录进度并清理内存
                 if processed_count % 100 == 0:
-                    progress = frame_count * 100 / total_frames if total_frames > 0 else 0
-                    logger.info(f"处理进度: {frame_count}/{total_frames} ({progress:.1f}%), 已处理帧={processed_count}")
+                    algo_progress = round(frame_count * 100 / total_frames, 2) if total_frames > 0 else 0.0
+                    overall_progress = round(50.0 + algo_progress * 0.5, 2)
+                    
+                    logger.info(f"处理进度: {frame_count}/{total_frames} ({algo_progress:.2f}%), 已处理帧={processed_count}")
                     self.memory_monitor.log_memory_usage(f"处理{frame_count}帧")
-                    gc.collect()  # 强制GC
+                    
+                    self.progress_mgr.update_progress(
+                        task_id=self.task_id,
+                        stage=TaskStage.ALGORITHM_PROCESSING,
+                        stage_progress=algo_progress,
+                        overall_progress=overall_progress,
+                        processed_frames=processed_count,
+                        message=f"算法处理中: {frame_count}/{total_frames}帧"
+                    )
+                    
+                    gc.collect()
             
             # 释放资源
             cap.release()

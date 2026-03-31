@@ -25,8 +25,10 @@ from service.core.exceptions import VideoStreamException
 from service.core.stream_decoder import StreamDecoder
 from service.core.config import Settings
 from service.schemas.video import CountingStats
+from service.schemas.progress import TaskType, TaskStatus
 from service.engine.detection_engine import DetectionEngine
 from service.utils.memory_monitor import get_memory_monitor
+from service.utils.progress_manager import get_progress_manager
 
 logger = get_logger("video_service")
 settings = Settings()
@@ -84,6 +86,9 @@ class VideoProcessingService:
         self.abnormal_frame_interval = 2.0  # 异常帧保存间隔(秒)
         self.last_abnormal_frame_time: Optional[float] = None  # 上次保存异常帧的时间
         
+        # 进度管理
+        self.progress_mgr = get_progress_manager()
+        
         logger.info(f"初始化视频处理服务: stream_id={stream_id}, max_frames={self.max_frames}")
         self.memory_monitor.log_memory_usage("初始化完成")
     
@@ -96,6 +101,12 @@ class VideoProcessingService:
         """
         try:
             logger.info(f"启动视频处理服务: stream_id={self.stream_id}, task_id={self.task_id}")
+            
+            # 创建进度记录
+            self.progress_mgr.create_task(
+                task_id=self.task_id,
+                task_type=TaskType.REALTIME
+            )
             
             # 初始化检测引擎(传入task_id)
             self.detection_engine = DetectionEngine(config, task_id=self.task_id)
@@ -119,10 +130,23 @@ class VideoProcessingService:
             self.is_running = True
             self.frame_count = 0
             
+            # 更新进度为处理中
+            self.progress_mgr.update_progress(
+                task_id=self.task_id,
+                processed_frames=0,
+                status=TaskStatus.PROCESSING,
+                message="实时视频处理中"
+            )
+            
             logger.info(f"视频处理服务启动成功: stream_id={self.stream_id}, video_path={self.video_path}")
         
         except Exception as e:
             logger.error(f"启动视频处理服务失败: {e}", exc_info=True)
+            # 标记任务失败
+            self.progress_mgr.fail_task(
+                task_id=self.task_id,
+                message=f"启动失败: {str(e)}"
+            )
             raise VideoStreamException(f"启动服务失败: {str(e)}")
     
     async def stop(self):
@@ -171,11 +195,28 @@ class VideoProcessingService:
                     video_url=video_url,
                     img_urls=img_urls
                 )
+                
+                # 标记任务完成
+                self.progress_mgr.complete_task(
+                    task_id=self.task_id,
+                    message=f"处理完成,共{self.frame_count}帧"
+                )
+            else:
+                # 视频生成失败
+                self.progress_mgr.fail_task(
+                    task_id=self.task_id,
+                    message="视频生成失败"
+                )
             
             logger.info(f"视频处理服务已停止: stream_id={self.stream_id}")
         
         except Exception as e:
             logger.error(f"停止视频处理服务失败: {e}", exc_info=True)
+            # 标记任务失败
+            self.progress_mgr.fail_task(
+                task_id=self.task_id,
+                message=f"停止失败: {str(e)}"
+            )
     
     async def process_frame(
         self,
@@ -255,6 +296,13 @@ class VideoProcessingService:
             # 更新帧计数
             self.frame_count += 1
             stats.frame_count = self.frame_count
+            
+            # 实时更新进度(每帧都更新,确保stats发送时进度是最新的)
+            self.progress_mgr.update_progress(
+                task_id=self.task_id,
+                processed_frames=self.frame_count,
+                message=f"已处理{self.frame_count}帧"
+            )
             
             # 内存优化：只保留需要的帧（根据跳帧间隔）
             should_save_frame = (self.frame_count % self.frame_skip_interval == 0)
