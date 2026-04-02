@@ -9,17 +9,53 @@ from typing import Optional, Dict, Any
 from fastapi import APIRouter, BackgroundTasks, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, HttpUrl
+import httpx
 
 from service.core.logger import get_logger
+from service.core.config import settings
+from service.schemas.progress import TaskStatus, TaskType
 from service.services.history_video_service import HistoryVideoService
+from service.utils.queue_manager import get_queue_manager
+from service.utils.progress_manager import get_progress_manager
+from service.utils import get_concurrency_manager
 
 logger = get_logger("history_endpoint")
 
 router = APIRouter()
 
-# 历史视频并发限制(避免多任务同时下载4GB文件导致内存爆炸)
-MAX_HISTORY_CONCURRENT = 2
-history_semaphore = asyncio.Semaphore(MAX_HISTORY_CONCURRENT)
+
+async def _send_failure_callback(task_id: str, error_message: str):
+    """排队超时/被拒绝时发送失败回调,status=8标识失败"""
+    try:
+        callback_url = (
+            settings.CALLBACK_URL_ONLINE
+            if settings.CALLBACK_ENV == "online"
+            else settings.CALLBACK_URL_BETA
+        )
+        callback_data = {
+            "taskId": task_id,
+            "countActual": 0,
+            "status": 8,
+            "videoUrl": "",
+            "imgUrls": [],
+            "error": error_message,
+        }
+        logger.info(f"发送失败回调: URL={callback_url}, data={callback_data}")
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            response = await client.post(
+                callback_url,
+                json=callback_data,
+                headers={"Content-Type": "application/json"},
+            )
+            if response.status_code == 200:
+                result = response.json()
+                logger.info(f"失败回调响应: code={result.get('code')}, msg={result.get('msg')}")
+            else:
+                logger.error(f"失败回调请求失败: status_code={response.status_code}")
+    except Exception as e:
+        logger.error(f"发送失败回调异常: {e}", exc_info=True)
+
+# 历史视频并发限制由ConcurrencyManager统一管理
 
 
 class HistoryVideoRequest(BaseModel):
@@ -90,16 +126,22 @@ async def process_history_video(
         处理响应
     """
     try:
-        # 检查并发限制
-        if history_semaphore.locked():
-            logger.warning(f"历史视频处理已达并发上限,拒绝新任务: task_id={request.task_id}")
+        logger.info(f"收到历史视频处理请求: task_id={request.task_id}, video_url={request.video_url}")
+        
+        queue_mgr = get_queue_manager()
+        progress_mgr = get_progress_manager()
+        
+        # 检查队列容量
+        queue_stats = queue_mgr.get_queue_stats()
+        if queue_stats["history_queue_size"] >= settings.MAX_HISTORY_QUEUE_SIZE:
+            logger.error(f"历史视频队列已满,拒绝新任务: task_id={request.task_id}")
+            error_msg = f"队列已满({settings.MAX_HISTORY_QUEUE_SIZE}),请稍后重试"
+            background_tasks.add_task(_send_failure_callback, request.task_id, error_msg)
             return HistoryVideoResponse(
                 success=False,
-                message=f"服务繁忙,当前有{MAX_HISTORY_CONCURRENT}个任务处理中,请稍后重试",
+                message=error_msg,
                 task_id=request.task_id
             )
-        
-        logger.info(f"收到历史视频处理请求: task_id={request.task_id}, video_url={request.video_url}")
         
         # 创建历史视频处理服务
         service = HistoryVideoService(
@@ -108,19 +150,78 @@ async def process_history_video(
             config=request.config
         )
         
-        # 包装处理函数,使用信号量控制并发
-        async def process_with_semaphore():
-            async with history_semaphore:
+        # 包装处理函数:排队+并发控制
+        async def process_with_queue():
+            concurrency_mgr = get_concurrency_manager()
+            
+            progress_mgr.create_task(
+                task_id=request.task_id,
+                task_type=TaskType.HISTORY
+            )
+            
+            # 检查全局并发限制(历史视频+实时流共享)
+            can_accept, reason = await concurrency_mgr.can_accept_new_stream()
+            
+            if not can_accept:
+                position = await queue_mgr.add_to_history_queue(request.task_id)
+                wait_time = queue_mgr.estimate_wait_time(
+                    position, 
+                    "history", 
+                    concurrency_mgr.max_concurrent_streams,
+                    settings.HISTORY_AVG_PROCESS_TIME
+                )
+                
+                progress_mgr.update_progress(
+                    task_id=request.task_id,
+                    status=TaskStatus.QUEUED,
+                    queue_position=position,
+                    estimated_wait_time=wait_time,
+                    message=f"排队中,位置{position},预计等待{wait_time//60}分钟"
+                )
+                
+                logger.info(f"任务进入排队: task_id={request.task_id}, position={position}, reason={reason}")
+                
+                got_slot = await queue_mgr.wait_for_history_slot(
+                    request.task_id,
+                    timeout=settings.HISTORY_QUEUE_TIMEOUT
+                )
+                
+                if not got_slot:
+                    error_msg = "排队超时,任务已取消"
+                    progress_mgr.fail_task(request.task_id, error_msg)
+                    logger.error(f"任务排队超时: task_id={request.task_id}")
+                    await _send_failure_callback(request.task_id, error_msg)
+                    return
+            
+            # 注册到全局并发管理器
+            register_success = await concurrency_mgr.register_stream(f"history_{request.task_id}")
+            if not register_success:
+                error_msg = "服务繁忙,无法注册任务"
+                progress_mgr.fail_task(request.task_id, error_msg)
+                await _send_failure_callback(request.task_id, error_msg)
+                return
+            
+            try:
+                progress_mgr.update_progress(
+                    task_id=request.task_id,
+                    status=TaskStatus.PROCESSING,
+                    queue_position=None,
+                    estimated_wait_time=None,
+                    message="开始处理"
+                )
+                
                 await service.process()
+            finally:
+                await concurrency_mgr.unregister_stream(f"history_{request.task_id}")
+                await queue_mgr.notify_next_history_task()
         
-        # 添加到后台任务
-        background_tasks.add_task(process_with_semaphore)
+        background_tasks.add_task(process_with_queue)
         
         logger.info(f"历史视频处理任务已提交: task_id={request.task_id}")
         
         return HistoryVideoResponse(
             success=True,
-            message="任务已提交，正在处理中",
+            message="任务已提交",
             task_id=request.task_id
         )
     

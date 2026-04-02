@@ -561,16 +561,14 @@ class HistoryVideoService:
                 else settings.CALLBACK_URL_BETA
             )
             
-            # 构造回调数据
             callback_data = {
                 "taskId": self.task_id,
                 "countActual": count_actual,
+                "status": 8 if error_message else None,
                 "videoUrl": video_url,
-                "imgUrls": img_urls or []
+                "imgUrls": img_urls or [],
+                "error": error_message,
             }
-            
-            if error_message:
-                callback_data["error"] = error_message
             
             logger.info(f"发送回调: URL={callback_url}, data={callback_data}")
             

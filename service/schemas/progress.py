@@ -17,6 +17,7 @@ class TaskType(str, Enum):
 
 class TaskStatus(str, Enum):
     """任务状态"""
+    QUEUED = "queued"           # 排队中
     PENDING = "pending"          # 待处理
     PROCESSING = "processing"    # 处理中
     COMPLETED = "completed"      # 已完成
@@ -43,6 +44,8 @@ class TaskProgress(BaseModel):
     
     total_frames: Optional[int] = Field(default=None, description="总帧数")
     processed_frames: Optional[int] = Field(default=None, description="已处理帧数")
+    queue_position: Optional[int] = Field(default=None, description="队列位置")
+    estimated_wait_time: Optional[int] = Field(default=None, description="预估等待时间(秒)")
     start_time: Optional[datetime] = Field(default=None, description="开始时间")
     update_time: datetime = Field(default_factory=datetime.now, description="更新时间")
     

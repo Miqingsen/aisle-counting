@@ -55,7 +55,6 @@ async def video_stream_websocket(
     Note:
         taskId通过start命令传入，格式：{"type": "start", "taskId": 123, "config": {...}}
     """
-    # 【并发控制】检查是否可以接受新连接
     concurrency_mgr = get_concurrency_manager()
     can_accept, reason = await concurrency_mgr.can_accept_new_stream()
     
@@ -75,7 +74,6 @@ async def video_stream_websocket(
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
     
-    # 注册流
     register_success = await concurrency_mgr.register_stream(stream_id)
     if not register_success:
         await websocket.accept()

@@ -70,12 +70,22 @@ async def get_all_tasks_progress():
     try:
         all_tasks = progress_mgr.get_all_tasks()
         
+        tasks_list = []
+        for task in all_tasks.values():
+            task_dict = task.model_dump(mode='json')
+            
+            if task.task_type.value == "realtime":
+                task_dict["overall_progress"] = None
+                task_dict["stage_progress"] = None
+            
+            tasks_list.append(task_dict)
+        
         return {
             "code": 200,
             "message": "success",
             "data": {
                 "total": len(all_tasks),
-                "tasks": list(all_tasks.values())
+                "tasks": tasks_list
             }
         }
     

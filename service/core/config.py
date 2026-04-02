@@ -85,6 +85,11 @@ class Settings(BaseSettings):
     MAX_SYSTEM_MEMORY_PERCENT: float = Field(default=70.0, description="系统最大内存使用百分比（超过则拒绝新连接）- 建议70%预留缓冲")
     STREAM_MEMORY_LIMIT_MB: int = Field(default=1024, description="单个流最大内存占用（MB）")
     MEMORY_SAFETY_BUFFER_PERCENT: float = Field(default=15.0, description="内存安全缓冲区（%），为已有流的增长预留空间")
+    
+    # ==================== 排队配置(仅历史视频) ====================
+    MAX_HISTORY_QUEUE_SIZE: int = Field(default=20, description="历史视频队列容量")
+    HISTORY_QUEUE_TIMEOUT: int = Field(default=60, description="历史视频排队超时(秒),默认1分钟")
+    HISTORY_AVG_PROCESS_TIME: int = Field(default=180, description="历史视频平均处理时间(秒,用于预估等待时间)")
 
     # ==================== 紧急内存保护配置 ====================
     EMERGENCY_MEMORY_THRESHOLD: float = Field(default=85.0, description="紧急内存阈值（%），超过则立即停止所有处理任务")

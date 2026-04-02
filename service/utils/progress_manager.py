@@ -61,6 +61,10 @@ class ProgressManager:
             update_time=datetime.now()
         )
         
+        if task_id in self.tasks:
+            logger.info(f"任务进度已存在,跳过创建: task_id={task_id}")
+            return self.tasks[task_id]
+        
         self.tasks[task_id] = progress
         logger.info(f"创建任务进度: task_id={task_id}, type={task_type}")
         
@@ -74,7 +78,9 @@ class ProgressManager:
         message: Optional[str] = None,
         stage: Optional[TaskStage] = None,
         stage_progress: Optional[float] = None,
-        overall_progress: Optional[float] = None
+        overall_progress: Optional[float] = None,
+        queue_position: Optional[int] = None,
+        estimated_wait_time: Optional[int] = None
     ) -> Optional[TaskProgress]:
         """
         更新任务进度
@@ -112,6 +118,12 @@ class ProgressManager:
         
         if overall_progress is not None:
             task.overall_progress = min(100.0, max(0.0, overall_progress))
+        
+        if queue_position is not None:
+            task.queue_position = queue_position
+        
+        if estimated_wait_time is not None:
+            task.estimated_wait_time = estimated_wait_time
         
         return task
     
