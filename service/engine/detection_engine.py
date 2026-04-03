@@ -138,13 +138,39 @@ class DetectionEngine:
             logger.info(f"模型路径1280: {model_path_1280}")
             logger.info(f"类别文件: {classes_path}")
             
-            self.yolo_detector = YOLOONNXDetector(
-                model_path_640=model_path_640,
-                model_path_1280=model_path_1280,
-                conf_thr=conf_thr,
-                class_path=classes_path
-            )
-            logger.info("YOLO检测器初始化成功")
+            if settings.USE_CROP_ONNX_DETECTOR:
+                try:
+                    from yolo_onnx_crop_detector import YoloOnnxCropDetector
+                except ImportError:
+                    from detection_modules.yolo_onnx_crop_detector import YoloOnnxCropDetector
+                
+                crop_640 = settings.CROP_MODEL_PATH_640
+                crop_1280 = settings.CROP_MODEL_PATH_1280
+                logger.info(f"使用中心裁剪检测器: 640={crop_640}, 1280={crop_1280}")
+                
+                self.yolo_detector = YoloOnnxCropDetector(
+                    model_path_640=crop_640,
+                    model_path_1280=crop_1280,
+                    conf_thr=conf_thr,
+                    class_path=classes_path,
+                )
+                logger.info("CropDetector初始化成功")
+            else:
+                self.yolo_detector = YOLOONNXDetector(
+                    model_path_640=model_path_640,
+                    model_path_1280=model_path_1280,
+                    conf_thr=conf_thr,
+                    class_path=classes_path
+                )
+                logger.info("YOLO检测器初始化成功")
+            
+            if settings.WARMUP_ENABLED:
+                logger.info("执行检测器warmup...")
+                import numpy as np
+                dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
+                self.yolo_detector.set_img_area((1080, 1920))
+                _ = self.yolo_detector.run_inference(dummy)
+                logger.info("检测器warmup完成")
             
             # 初始化跟踪器
             tracker_cfg = self.cfg.get("tracker", {})
@@ -243,13 +269,15 @@ class DetectionEngine:
     
     async def process_frame(
         self,
-        frame: np.ndarray
+        frame: np.ndarray,
+        skip_draw: bool = False,
     ) -> Tuple[np.ndarray, CountingStats]:
         """
         处理单帧图像
         
         Args:
             frame: 输入图像帧
+            skip_draw: 跳过绘制(accurate_count_only模式)
         
         Returns:
             处理后的图像帧和统计信息
@@ -299,9 +327,11 @@ class DetectionEngine:
                 except Exception as e:
                     logger.warning(f"⚠️ 检测到遮挡! OCR识别失败: {e}")
             
-            # 绘制结果
-            canvas = frame.copy()
-            self._draw_detections(canvas, filtered_result)
+            if skip_draw:
+                canvas = frame
+            else:
+                canvas = frame.copy()
+                self._draw_detections(canvas, filtered_result)
             
             # 更新统计
             self.frame_count += 1

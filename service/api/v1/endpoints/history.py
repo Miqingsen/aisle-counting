@@ -63,6 +63,7 @@ class HistoryVideoRequest(BaseModel):
     
     task_id: str = Field(description="任务ID")
     video_url: HttpUrl = Field(description="视频文件URL")
+    need_video: bool = Field(default=True, description="是否生成结果视频,false=仅精确计数(更快)")
     config: Optional[Dict[str, Any]] = Field(
         default=None,
         description="检测配置（可选）"
@@ -147,7 +148,8 @@ async def process_history_video(
         service = HistoryVideoService(
             task_id=request.task_id,
             video_url=str(request.video_url),
-            config=request.config
+            config=request.config,
+            need_video=request.need_video,
         )
         
         # 包装处理函数:排队+并发控制

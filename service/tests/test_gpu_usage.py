@@ -115,15 +115,14 @@ else:  # 大于150ms
 # 6. 估算历史视频处理时间
 print("\n[6] 历史视频处理时间估算")
 total_frames = 112493  # 从日志中看到的帧数
-frame_skip = 2  # 跳帧间隔
-actual_frames = total_frames // frame_skip
+actual_frames = total_frames
 
 processing_time = actual_frames * avg_time
 video_write_time = (actual_frames / 300) * 15  # 每300帧写入一次,约15秒
 total_time = processing_time + video_write_time
 
 print(f"总帧数: {total_frames}")
-print(f"跳帧间隔: {frame_skip} (实际处理: {actual_frames}帧)")
+print(f"实际处理帧数: {actual_frames}")
 print(f"检测时间: {processing_time/60:.1f}分钟")
 print(f"视频写入时间: {video_write_time/60:.1f}分钟")
 print(f"预计总时间: {total_time/60:.1f}分钟")

@@ -78,8 +78,19 @@ class Settings(BaseSettings):
     MAX_FRAMES_IN_MEMORY: int = Field(default=1000, description="内存中最多保留的帧数（约10分钟@10fps）")
     VIDEO_SEGMENT_DURATION: int = Field(default=600, description="视频分段时长（秒），0表示不分段")
     MAX_MEMORY_MB: int = Field(default=2048, description="最大内存占用（MB）")
-    FRAME_SKIP_INTERVAL: int = Field(default=1, description="帧跳过间隔（1表示不跳帧，2表示保留每2帧）")
     
+    # ==================== 新检测器配置(中心裁剪适配) ====================
+    USE_CROP_ONNX_DETECTOR: bool = Field(default=False, description="启用中心裁剪检测器(新模型)")
+    CROP_MODEL_PATH_640: str = Field(default="/mnt/sdc/deepseek_vllm/算法开发/过道点数/weights/3_26_640.onnx", description="裁剪检测器640模型路径")
+    CROP_MODEL_PATH_1280: str = Field(default="/mnt/sdc/deepseek_vllm/算法开发/过道点数/weights/3_26_1280.onnx", description="裁剪检测器1280模型路径")
+    WARMUP_ENABLED: bool = Field(default=True, description="检测器初始化后是否做warmup")
+
+    # ==================== 异步流水线配置 ====================
+    HISTORY_FRAME_QUEUE_MAXSIZE: int = Field(default=128, description="历史任务读帧缓冲队列大小")
+    HISTORY_WRITER_QUEUE_MAXSIZE: int = Field(default=128, description="历史任务写盘缓冲队列大小")
+    HISTORY_OUTPUT_WIDTH: int = Field(default=1920, description="历史视频输出宽度(0=保持原始分辨率)")
+    HISTORY_OUTPUT_HEIGHT: int = Field(default=1080, description="历史视频输出高度(0=保持原始分辨率)")
+
     # ==================== 并发控制配置 ====================
     MAX_CONCURRENT_STREAMS: int = Field(default=4, description="最大并发视频流数量（建议:1-8,根据内存调整）")
     MAX_SYSTEM_MEMORY_PERCENT: float = Field(default=70.0, description="系统最大内存使用百分比（超过则拒绝新连接）- 建议70%预留缓冲")

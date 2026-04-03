@@ -63,7 +63,6 @@ class VideoProcessingService:
         # 内存优化相关
         self.max_frames = settings.MAX_FRAMES_IN_MEMORY
         self.segment_duration = settings.VIDEO_SEGMENT_DURATION
-        self.frame_skip_interval = settings.FRAME_SKIP_INTERVAL
         self.segment_count = 0
         self.video_urls: List[str] = []  # 保存所有生成的视频片段URL
         self.last_cleanup_time = datetime.now()
@@ -304,41 +303,32 @@ class VideoProcessingService:
                 message=f"已处理{self.frame_count}帧"
             )
             
-            # 内存优化：只保留需要的帧（根据跳帧间隔）
-            should_save_frame = (self.frame_count % self.frame_skip_interval == 0)
+            # 内存保护：检查帧数是否超过限制（提前检查，避免append后才检查）
+            if len(self.frames) >= self.max_frames:
+                logger.warning(f"帧数已达到上限({self.max_frames})，跳过此帧保存")
+                self.memory_monitor.log_memory_usage(f"达到帧数上限_当前{len(self.frames)}帧")
+                encoded_frame = self._encode_frame(processed_frame)
+                return encoded_frame, stats
             
-            if should_save_frame:
-                # 内存保护：检查帧数是否超过限制（提前检查，避免append后才检查）
-                if len(self.frames) >= self.max_frames:
-                    logger.warning(f"帧数已达到上限({self.max_frames})，跳过此帧保存")
-                    self.memory_monitor.log_memory_usage(f"达到帧数上限_当前{len(self.frames)}帧")
-                    # 不保存此帧，但仍然发送给客户端
-                    encoded_frame = self._encode_frame(processed_frame)
-                    return encoded_frame, stats
+            # 保存处理后的帧（用于后续生成视频）
+            self.frames.append(processed_frame.copy())
+            
+            # 内存保护：检查帧数是否超过限制
+            if len(self.frames) >= self.max_frames:
+                logger.warning(f"帧数达到上限({self.max_frames})，触发后台分段生成")
                 
-                # 保存处理后的帧（用于后续生成视频）
-                self.frames.append(processed_frame.copy())
+                # 关键：直接交换引用，几乎零开销
+                frames_to_save = self.frames  # 旧列表交给后台
+                self.frames = []              # 主进程立即用新列表
                 
-                # 内存保护：检查帧数是否超过限制
-                if len(self.frames) >= self.max_frames:
-                    logger.warning(f"帧数达到上限({self.max_frames})，触发后台分段生成")
-                    
-                    # 关键：直接交换引用，几乎零开销
-                    frames_to_save = self.frames  # 旧列表交给后台
-                    self.frames = []              # 主进程立即用新列表
-                    
-                    # 不在这里GC！让Python自动处理或后台处理
-                    # gc.collect() 可能耗时10秒，会阻塞主进程
-                    
-                    # 创建独立的后台任务，完全并行
-                    task = asyncio.create_task(
-                        self._generate_segment_video_background(frames_to_save)
-                    )
-                    self.background_tasks.append(task)  # 追踪任务
-                    # 不等待task完成，立即继续
-                    
-                    logger.info(f"✓ 分段生成已提交后台(帧数={len(frames_to_save)})，主进程继续")
-                    logger.info(f"✓ 后台任务数: {len([t for t in self.background_tasks if not t.done()])}")
+                # 创建独立的后台任务，完全并行
+                task = asyncio.create_task(
+                    self._generate_segment_video_background(frames_to_save)
+                )
+                self.background_tasks.append(task)  # 追踪任务
+                
+                logger.info(f"✓ 分段生成已提交后台(帧数={len(frames_to_save)})，主进程继续")
+                logger.info(f"✓ 后台任务数: {len([t for t in self.background_tasks if not t.done()])}")
             
             # 将处理后的帧编码为字节流
             encoded_frame = self._encode_frame(processed_frame)

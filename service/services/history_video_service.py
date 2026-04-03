@@ -10,10 +10,13 @@ import numpy as np
 import asyncio
 import subprocess
 import gc
+import threading
+import queue
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 from datetime import datetime
 import tempfile
+import time
 
 from service.core.logger import get_logger
 from service.core.config import Settings
@@ -36,19 +39,13 @@ class HistoryVideoService:
         self,
         task_id: str,
         video_url: str,
-        config: Optional[Dict[str, Any]] = None
+        config: Optional[Dict[str, Any]] = None,
+        need_video: bool = True,
     ):
-        """
-        初始化历史视频处理服务
-        
-        Args:
-            task_id: 任务ID
-            video_url: 视频文件URL
-            config: 检测配置
-        """
         self.task_id = task_id
         self.video_url = video_url
         self.config = config
+        self.need_video = need_video
         self.detection_engine: Optional[DetectionEngine] = None
         
         # 内存监控
@@ -135,34 +132,27 @@ class HistoryVideoService:
             # 3. 处理视频
             final_stats = await self._process_video(video_path)
             
-            # 4. 生成输出视频
-            output_video_url = await self._generate_output_video()
+            output_video_url = await self._generate_output_video() if self.need_video else ""
             
-            # 5. 清理检测引擎
             if self.detection_engine:
                 await self.detection_engine.cleanup()
             
-            # 5.5. 保存异常帧
             img_urls = await self._save_abnormal_frames()
             
-            # 6. 发送回调
-            if output_video_url:
-                await self._send_callback(
-                    count_actual=final_stats.net_count if final_stats else 0,
-                    video_url=output_video_url,
-                    img_urls=img_urls
-                )
-                
-                # 标记任务完成
-                self.progress_mgr.complete_task(
-                    task_id=self.task_id,
-                    message="历史视频处理完成"
-                )
-            else:
-                # 视频生成失败
+            if self.need_video and not output_video_url:
                 self.progress_mgr.fail_task(
                     task_id=self.task_id,
                     message="输出视频生成失败"
+                )
+            else:
+                await self._send_callback(
+                    count_actual=final_stats.net_count if final_stats else 0,
+                    video_url=output_video_url or "",
+                    img_urls=img_urls
+                )
+                self.progress_mgr.complete_task(
+                    task_id=self.task_id,
+                    message="历史视频处理完成"
                 )
             
             # 7. 清理临时文件
@@ -241,31 +231,75 @@ class HistoryVideoService:
             logger.error(f"下载视频异常: {e}", exc_info=True)
             return None
     
+    def _reader_thread(
+        self,
+        video_path: str,
+        read_queue: queue.Queue,
+        total_frames: int,
+    ):
+        """线程A: 专职读帧, 队列满时阻塞, 不丢帧"""
+        cap = cv2.VideoCapture(video_path)
+        frame_idx = 0
+        try:
+            while not self.is_emergency_stopped:
+                ret, frame = cap.read()
+                if not ret:
+                    logger.info(
+                        f"读帧线程结束: 已读取{frame_idx}/{total_frames}帧 "
+                        f"({frame_idx*100/total_frames:.1f}%)"
+                    )
+                    if frame_idx < total_frames * 0.9:
+                        logger.warning(f"视频提前结束! 预期{total_frames}帧,实际{frame_idx}帧")
+                    break
+                frame_idx += 1
+                read_queue.put((frame_idx, frame))
+        finally:
+            read_queue.put(None)
+            cap.release()
+
+    def _writer_thread(
+        self,
+        write_queue: queue.Queue,
+        out: cv2.VideoWriter,
+        target_size: tuple = None,
+    ):
+        """线程B: 专职写盘(可选resize), 队列满时阻塞, 不丢帧"""
+        written = 0
+        try:
+            while True:
+                item = write_queue.get()
+                if item is None:
+                    break
+                if target_size is not None:
+                    item = cv2.resize(item, target_size, interpolation=cv2.INTER_LINEAR)
+                out.write(item)
+                written += 1
+                del item
+        finally:
+            out.release()
+            logger.info(f"写盘线程结束: 已写入{written}帧")
+
     async def _process_video(self, video_path: Path) -> Optional[CountingStats]:
         """
-        处理视频文件(快速模式:仅计数,一次性生成视频)
-        
-        Args:
-            video_path: 视频文件路径
-        
-        Returns:
-            最终统计信息
+        异步流水线处理视频:
+          线程A(读帧) → 主线程(推理/跟踪/计数/可选渲染) → 线程B(写盘,可选)
+        need_video=False 时进入 accurate_count_only 模式:
+          跳过绘制、写盘、转码, 仅做全帧检测/跟踪/计数。
         """
         try:
-            logger.info(f"开始处理视频文件: path={video_path}")
+            mode_label = "标准模式" if self.need_video else "accurate_count_only极速模式"
+            logger.info(f"开始处理视频文件({mode_label}): path={video_path}")
             
-            # 打开视频文件
-            cap = cv2.VideoCapture(str(video_path))
-            
-            if not cap.isOpened():
+            cap_probe = cv2.VideoCapture(str(video_path))
+            if not cap_probe.isOpened():
                 logger.error("无法打开视频文件")
                 return None
             
-            # 获取视频信息
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            fps = cap.get(cv2.CAP_PROP_FPS) or 10.0
-            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            total_frames = int(cap_probe.get(cv2.CAP_PROP_FRAME_COUNT))
+            fps = cap_probe.get(cv2.CAP_PROP_FPS) or 10.0
+            width = int(cap_probe.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap_probe.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            cap_probe.release()
             
             logger.info(f"视频信息: 总帧数={total_frames}, FPS={fps}, 分辨率={width}x{height}")
             
@@ -273,62 +307,82 @@ class HistoryVideoService:
             if task:
                 task.total_frames = total_frames
             
-            # 初始化视频处理开始时间
-            import time
             self.video_start_time = time.time()
             
-            # 创建视频写入器(一次性写入,但定期flush)
-            output_path = self.output_dir / f"{self.task_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
-            temp_path = output_path.with_suffix('.temp.mp4')
+            output_path = None
+            temp_path = None
+            out = None
+            write_q = None
+            writer = None
             
-            fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-            out = cv2.VideoWriter(str(temp_path), fourcc, fps, (width, height))
+            if self.need_video:
+                output_path = self.output_dir / f"{self.task_id}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.mp4"
+                temp_path = output_path.with_suffix('.temp.mp4')
+                fourcc = cv2.VideoWriter_fourcc(*'mp4v')
+                
+                out_w = settings.HISTORY_OUTPUT_WIDTH or width
+                out_h = settings.HISTORY_OUTPUT_HEIGHT or height
+                need_resize = (out_w != width or out_h != height)
+                
+                out = cv2.VideoWriter(str(temp_path), fourcc, fps, (out_w, out_h))
+                if not out.isOpened():
+                    logger.error("无法创建视频写入器")
+                    return None
+                
+                if need_resize:
+                    logger.info(f"视频输出路径: {output_path}, 输出分辨率: {width}x{height}→{out_w}x{out_h}")
+                else:
+                    logger.info(f"视频输出路径: {output_path}, 输出分辨率: {out_w}x{out_h}(原始)")
+                
+                write_q = queue.Queue(maxsize=settings.HISTORY_WRITER_QUEUE_MAXSIZE)
+                writer = threading.Thread(
+                    target=self._writer_thread,
+                    args=(write_q, out, (out_w, out_h) if need_resize else None),
+                    daemon=True,
+                )
+                writer.start()
             
-            if not out.isOpened():
-                logger.error("无法创建视频写入器")
-                cap.release()
-                return None
+            read_q = queue.Queue(maxsize=settings.HISTORY_FRAME_QUEUE_MAXSIZE)
             
-            logger.info(f"视频输出路径: {output_path}")
-            logger.info(f"⚠️ 大视频提示: 如视频超过1小时,建议联系管理员调整处理策略")
+            reader = threading.Thread(
+                target=self._reader_thread,
+                args=(str(video_path), read_q, total_frames),
+                daemon=True,
+            )
+            reader.start()
             
-            frame_count = 0
             processed_count = 0
             final_stats = None
+            profile_interval = 100
+            prof_infer_ms = 0.0
+            prof_other_ms = 0.0
+            prof_count = 0
+            process_start_time = time.time()
+            last_frame_idx = 0
             
-            # 帧跳过间隔(1=不跳帧, 3=每3帧处理1帧)
-            frame_skip_interval = 3  
-            
-            # 逐帧处理并直接写入视频
             while True:
-                # 检查是否被紧急停止
                 if self.is_emergency_stopped:
                     logger.critical(f"历史视频处理被紧急停止: task_id={self.task_id}")
                     break
                 
-                ret, frame = cap.read()
-                
-                if not ret:
-                    # 详细记录为什么停止
-                    logger.info(f"cap.read()返回False: 已读取{frame_count}帧/{total_frames}帧 ({frame_count*100/total_frames:.1f}%)")
-                    if frame_count < total_frames * 0.9:
-                        logger.warning(f"⚠️ 视频提前结束! 预期{total_frames}帧,实际仅读取{frame_count}帧")
-                        logger.warning(f"可能原因: 1)下载不完整 2)视频文件损坏 3)编码问题")
+                item = await asyncio.get_event_loop().run_in_executor(
+                    None, read_q.get
+                )
+                if item is None:
                     break
                 
-                frame_count += 1
+                frame_idx, frame = item
+                last_frame_idx = frame_idx
                 
-                # 跳帧优化
-                if frame_count % frame_skip_interval != 0:
-                    del frame
-                    continue
+                t_infer_start = time.perf_counter()
+                processed_frame, stats = await self.detection_engine.process_frame(
+                    frame, skip_draw=not self.need_video
+                )
+                t_infer_end = time.perf_counter()
+                prof_infer_ms += (t_infer_end - t_infer_start) * 1000
                 
-                # 使用检测引擎处理帧
-                processed_frame, stats = await self.detection_engine.process_frame(frame)
-                
-                # 检查遮挡并保存异常帧(时间间隔过滤)
+                t_other_start = time.perf_counter()
                 if self.detection_engine.get_occlusion_status():
-                    # 时间间隔过滤:避免连续遮挡时保存大量重复帧
                     should_save = False
                     if len(self.abnormal_frames) < self.max_abnormal_frames:
                         current_time = time.time()
@@ -337,34 +391,52 @@ class HistoryVideoService:
                         if self.last_abnormal_frame_time is None:
                             should_save = True
                         else:
-                            time_since_last = elapsed - self.last_abnormal_frame_time
-                            if time_since_last >= self.abnormal_frame_interval:
+                            if (elapsed - self.last_abnormal_frame_time) >= self.abnormal_frame_interval:
                                 should_save = True
                     
                     if should_save:
-                        ocr_text = f"frame_{frame_count}"
-                        # 历史视频保存原始帧(需要在process前备份)
-                        # 这里保存处理后的帧,因为frame已被处理
-                        self.abnormal_frames.append((processed_frame.copy(), ocr_text))
-                        self.last_abnormal_frame_time = elapsed
-                        logger.info(f"保存异常帧(带检测框): 第{frame_count}帧, 间隔={elapsed:.1f}s, 当前异常帧数={len(self.abnormal_frames)}")
+                        save_frame = processed_frame.copy() if self.need_video else frame.copy()
+                        self.abnormal_frames.append((save_frame, f"frame_{frame_idx}"))
+                        self.last_abnormal_frame_time = time.time() - self.video_start_time
+                        logger.info(
+                            f"保存异常帧: 第{frame_idx}帧, "
+                            f"当前异常帧数={len(self.abnormal_frames)}"
+                        )
                 
                 del frame
+                t_other_end = time.perf_counter()
+                prof_other_ms += (t_other_end - t_other_start) * 1000
                 
-                # 直接写入视频文件
-                out.write(processed_frame)
-                del processed_frame
+                if self.need_video and write_q is not None:
+                    write_q.put(processed_frame)
+                elif self.need_video:
+                    del processed_frame
                 
                 processed_count += 1
+                prof_count += 1
                 final_stats = stats
                 
-                # 每100帧记录进度并清理内存
-                if processed_count % 100 == 0:
-                    algo_progress = round(frame_count * 100 / total_frames, 2) if total_frames > 0 else 0.0
+                if processed_count % profile_interval == 0:
+                    algo_progress = round(last_frame_idx * 100 / total_frames, 2) if total_frames > 0 else 0.0
                     overall_progress = round(50.0 + algo_progress * 0.5, 2)
                     
-                    logger.info(f"处理进度: {frame_count}/{total_frames} ({algo_progress:.2f}%), 已处理帧={processed_count}")
-                    self.memory_monitor.log_memory_usage(f"处理{frame_count}帧")
+                    avg_infer = prof_infer_ms / prof_count
+                    avg_other = prof_other_ms / prof_count
+                    elapsed_total = time.time() - process_start_time
+                    fps_actual = processed_count / elapsed_total if elapsed_total > 0 else 0
+                    
+                    q_info = ""
+                    if self.need_video and write_q is not None:
+                        q_info = f" read_q={read_q.qsize()} write_q={write_q.qsize()}"
+                    else:
+                        q_info = f" read_q={read_q.qsize()}"
+                    
+                    logger.info(
+                        f"[Profile] {last_frame_idx}/{total_frames} ({algo_progress:.1f}%) "
+                        f"infer+draw={avg_infer:.1f}ms other={avg_other:.1f}ms"
+                        f"{q_info} FPS={fps_actual:.1f}"
+                    )
+                    self.memory_monitor.log_memory_usage(f"处理{last_frame_idx}帧")
                     
                     self.progress_mgr.update_progress(
                         task_id=self.task_id,
@@ -372,32 +444,43 @@ class HistoryVideoService:
                         stage_progress=algo_progress,
                         overall_progress=overall_progress,
                         processed_frames=processed_count,
-                        message=f"算法处理中: {frame_count}/{total_frames}帧"
+                        message=f"算法处理中: {last_frame_idx}/{total_frames}帧"
                     )
+                    
+                    prof_infer_ms = 0.0
+                    prof_other_ms = 0.0
+                    prof_count = 0
                     
                     gc.collect()
             
-            # 释放资源
-            cap.release()
-            out.release()
+            if write_q is not None:
+                write_q.put(None)
+            if writer is not None:
+                writer.join(timeout=120)
+            reader.join(timeout=10)
             
-            logger.info(f"视频处理完成: 总帧数={frame_count}, 实际处理={processed_count}, 最终计数={final_stats.forward_count if final_stats else 0}")
+            total_elapsed = time.time() - process_start_time
+            logger.info(
+                f"视频处理完成({mode_label}): 总帧数={last_frame_idx}, 实际处理={processed_count}, "
+                f"最终计数={final_stats.forward_count if final_stats else 0}, "
+                f"总耗时={total_elapsed:.1f}s, 平均FPS={processed_count/total_elapsed:.1f}"
+            )
             
-            # 使用ffmpeg转换为H.264(只需一次!)
-            logger.info("开始转换视频为H.264格式...")
-            success = await self._convert_to_h264(temp_path, output_path)
-            
-            if success:
-                self.output_video_path = output_path
-                logger.info(f"视频生成成功: {output_path}")
-            else:
-                logger.error("视频转换失败")
+            if self.need_video and temp_path and output_path:
+                t_transcode_start = time.time()
+                logger.info("开始转换视频为H.264格式...")
+                success = await self._convert_to_h264(temp_path, output_path)
+                t_transcode_end = time.time()
                 
-            # 清理临时文件
-            if temp_path.exists():
-                temp_path.unlink()
+                if success:
+                    self.output_video_path = output_path
+                    logger.info(f"视频生成成功: {output_path}, 转码耗时={t_transcode_end-t_transcode_start:.1f}s")
+                else:
+                    logger.error("视频转换失败")
+                    
+                if temp_path.exists():
+                    temp_path.unlink()
             
-            # 触发最终GC
             gc.collect()
             self.memory_monitor.log_memory_usage("视频处理完成")
             
@@ -405,9 +488,6 @@ class HistoryVideoService:
             
         except Exception as e:
             logger.error(f"处理视频失败: {e}", exc_info=True)
-            return None
-        except Exception as e:
-            logger.error(f"处理视频文件异常: {e}", exc_info=True)
             return None
     
     async def _generate_segment_video(
