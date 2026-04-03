@@ -173,6 +173,9 @@ class HistoryVideoService:
                 video_url="",
                 error_message=str(e)
             )
+        finally:
+            emergency_guard = get_emergency_guard()
+            emergency_guard.unregister_cleanup_callback(f"history_video_{self.task_id}")
     
     async def _download_video(self) -> Optional[Path]:
         """

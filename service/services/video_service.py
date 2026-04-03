@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import gc  # 添加垃圾回收
 import time  # 添加时间戳记录
+from contextlib import suppress
 from typing import Optional, Tuple, Dict, Any, List
 from datetime import datetime
 from pathlib import Path
@@ -84,6 +85,8 @@ class VideoProcessingService:
         self.max_abnormal_frames = 10  # 最多保存10张异常帧
         self.abnormal_frame_interval = 2.0  # 异常帧保存间隔(秒)
         self.last_abnormal_frame_time: Optional[float] = None  # 上次保存异常帧的时间
+        self._stop_called = False
+        self._emergency_stop_called = False
         
         # 进度管理
         self.progress_mgr = get_progress_manager()
@@ -125,6 +128,8 @@ class VideoProcessingService:
             self.video_urls = []
             self.segment_count = 0
             self.last_cleanup_time = datetime.now()
+            self._stop_called = False
+            self._emergency_stop_called = False
             
             self.is_running = True
             self.frame_count = 0
@@ -151,7 +156,7 @@ class VideoProcessingService:
     async def stop(self):
         """停止视频处理服务"""
         # 防止重复调用
-        if hasattr(self, '_stop_called') and self._stop_called:
+        if self._stop_called:
             logger.info(f"stop已经被调用过,跳过重复执行: stream_id={self.stream_id}")
             return
         
@@ -216,6 +221,51 @@ class VideoProcessingService:
                 task_id=self.task_id,
                 message=f"停止失败: {str(e)}"
             )
+
+    async def emergency_stop(self):
+        """紧急停止: 快速释放内存,跳过视频生成与回调"""
+        if self._emergency_stop_called:
+            logger.info(f"emergency_stop已经被调用过,跳过重复执行: stream_id={self.stream_id}")
+            return
+
+        self._emergency_stop_called = True
+        self._stop_called = True
+
+        logger.critical(f"🚨 实时视频流紧急停止: stream_id={self.stream_id}")
+        self.is_running = False
+
+        pending_tasks = [task for task in self.background_tasks if not task.done()]
+        if pending_tasks:
+            logger.warning(f"取消后台分段任务: {len(pending_tasks)}个")
+            for task in pending_tasks:
+                task.cancel()
+            with suppress(Exception):
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+
+        if self.frames:
+            logger.warning(f"清空实时帧缓存: {len(self.frames)}帧")
+            self.frames.clear()
+
+        if self.abnormal_frames:
+            logger.warning(f"清空异常帧缓存: {len(self.abnormal_frames)}帧")
+            self.abnormal_frames.clear()
+
+        self.video_urls.clear()
+        self.background_tasks.clear()
+
+        if self.detection_engine:
+            with suppress(Exception):
+                await self.detection_engine.cleanup()
+            self.detection_engine = None
+
+        self.progress_mgr.fail_task(
+            task_id=self.task_id,
+            message="系统内存超过安全阈值,任务被紧急停止"
+        )
+
+        self.memory_monitor.force_gc()
+        self.memory_monitor.log_memory_usage("紧急停止后")
+        logger.critical(f"✅ 实时视频流已紧急停止: stream_id={self.stream_id}")
     
     async def process_frame(
         self,

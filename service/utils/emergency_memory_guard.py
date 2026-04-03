@@ -136,7 +136,8 @@ class EmergencyMemoryGuard:
             
             # 执行所有注册的清理回调
             cleanup_results = []
-            for name, callback in self.cleanup_callbacks.items():
+            callbacks_snapshot = list(self.cleanup_callbacks.items())
+            for name, callback in callbacks_snapshot:
                 try:
                     logger.info(f"执行紧急清理: {name}")
                     await callback()

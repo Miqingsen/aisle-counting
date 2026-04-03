@@ -75,7 +75,7 @@ class Settings(BaseSettings):
     VIDEO_OUTPUT_DIR: str = Field(default="service/output/videos", description="视频输出目录")
     
     # ==================== 内存优化配置 ====================
-    MAX_FRAMES_IN_MEMORY: int = Field(default=1000, description="内存中最多保留的帧数（约10分钟@10fps）")
+    MAX_FRAMES_IN_MEMORY: int = Field(default=300, description="内存中最多保留的帧数（建议共享测试机使用较小值）")
     VIDEO_SEGMENT_DURATION: int = Field(default=600, description="视频分段时长（秒），0表示不分段")
     MAX_MEMORY_MB: int = Field(default=2048, description="最大内存占用（MB）")
     
@@ -92,10 +92,10 @@ class Settings(BaseSettings):
     HISTORY_OUTPUT_HEIGHT: int = Field(default=1080, description="历史视频输出高度(0=保持原始分辨率)")
 
     # ==================== 并发控制配置 ====================
-    MAX_CONCURRENT_STREAMS: int = Field(default=4, description="最大并发视频流数量（建议:1-8,根据内存调整）")
-    MAX_SYSTEM_MEMORY_PERCENT: float = Field(default=70.0, description="系统最大内存使用百分比（超过则拒绝新连接）- 建议70%预留缓冲")
-    STREAM_MEMORY_LIMIT_MB: int = Field(default=1024, description="单个流最大内存占用（MB）")
-    MEMORY_SAFETY_BUFFER_PERCENT: float = Field(default=15.0, description="内存安全缓冲区（%），为已有流的增长预留空间")
+    MAX_CONCURRENT_STREAMS: int = Field(default=1, description="最大并发视频流数量（共享测试机建议为1）")
+    MAX_SYSTEM_MEMORY_PERCENT: float = Field(default=60.0, description="系统最大内存使用百分比（超过则拒绝新连接）")
+    STREAM_MEMORY_LIMIT_MB: int = Field(default=2048, description="单个流最大内存占用（MB）")
+    MEMORY_SAFETY_BUFFER_PERCENT: float = Field(default=20.0, description="内存安全缓冲区（%），为已有流的增长预留空间")
     
     # ==================== 排队配置(仅历史视频) ====================
     MAX_HISTORY_QUEUE_SIZE: int = Field(default=20, description="历史视频队列容量")
@@ -103,8 +103,8 @@ class Settings(BaseSettings):
     HISTORY_AVG_PROCESS_TIME: int = Field(default=180, description="历史视频平均处理时间(秒,用于预估等待时间)")
 
     # ==================== 紧急内存保护配置 ====================
-    EMERGENCY_MEMORY_THRESHOLD: float = Field(default=85.0, description="紧急内存阈值（%），超过则立即停止所有处理任务")
-    EMERGENCY_CHECK_INTERVAL: int = Field(default=10, description="紧急内存检查间隔（秒）")
+    EMERGENCY_MEMORY_THRESHOLD: float = Field(default=75.0, description="紧急内存阈值（%），超过则立即停止所有处理任务")
+    EMERGENCY_CHECK_INTERVAL: int = Field(default=1, description="紧急内存检查间隔（秒）")
     
     # ==================== WebSocket超时配置 ====================
     WEBSOCKET_IDLE_TIMEOUT: int = Field(default=1800, description="WebSocket空闲超时（秒），30分钟")

@@ -36,6 +36,7 @@ logger = get_logger("video_endpoint")
 
 # 存储活动的WebSocket连接
 active_connections: Dict[str, WebSocket] = {}
+active_services: Dict[str, VideoProcessingService] = {}
 
 
 @router.websocket("/ws/video/{stream_id}")
@@ -95,6 +96,7 @@ async def video_stream_websocket(
     
     # 创建视频处理服务实例（taskId稍后通过start命令设置）
     video_service = VideoProcessingService(stream_id)
+    active_services[stream_id] = video_service
     
     # 超时控制
     from service.core.config import settings
@@ -316,6 +318,8 @@ async def video_stream_websocket(
         # 清理资源
         if stream_id in active_connections:
             del active_connections[stream_id]
+        if stream_id in active_services:
+            del active_services[stream_id]
         
         await video_service.cleanup()
         logger.info(f"✅ 资源清理完成: stream_id={stream_id}")
@@ -444,6 +448,13 @@ async def handle_video_frame(
         
         # 定期发送统计信息（每30帧发送一次）
         if stats and stats.frame_count % 30 == 0:
+            concurrency_mgr = get_concurrency_manager()
+            await concurrency_mgr.update_stream_stats(
+                stream_id=stream_id,
+                frame_count=stats.frame_count,
+                memory_mb=video_service.memory_monitor.get_memory_mb()
+            )
+
             logger.info(f"[统计信息] stream_id={stream_id}, frame_count={stats.frame_count}, task_id={stats.task_id}")
             
             # 获取当前进度
@@ -564,6 +575,14 @@ async def stop_all_streams():
     
     # 复制连接列表(避免在迭代时修改)
     connections_to_close = list(active_connections.items())
+    services_to_stop = list(active_services.items())
+
+    for stream_id, video_service in services_to_stop:
+        try:
+            logger.warning(f"紧急释放流资源: {stream_id}")
+            await video_service.emergency_stop()
+        except Exception as e:
+            logger.error(f"紧急释放流资源失败: {stream_id}, error={e}")
     
     for stream_id, websocket in connections_to_close:
         try:
@@ -594,6 +613,6 @@ async def stop_all_streams():
     
     # 清空连接字典
     active_connections.clear()
+    active_services.clear()
     
     logger.critical(f"✅ 所有视频流已停止,连接已清空")
-
