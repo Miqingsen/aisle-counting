@@ -239,14 +239,22 @@ class HistoryVideoService:
         video_path: str,
         read_queue: queue.Queue,
         total_frames: int,
+        batch_size: int = 1,
     ):
-        """线程A: 专职读帧, 队列满时阻塞, 不丢帧"""
+        """线程A: 批量读帧+预处理, 队列满时阻塞, 不丢帧"""
         cap = cv2.VideoCapture(video_path)
         frame_idx = 0
         try:
             while not self.is_emergency_stopped:
-                ret, frame = cap.read()
-                if not ret:
+                batch_items = []
+                for _ in range(batch_size):
+                    ret, frame = cap.read()
+                    if not ret:
+                        break
+                    frame_idx += 1
+                    batch_items.append((frame_idx, frame))
+
+                if not batch_items:
                     logger.info(
                         f"读帧线程结束: 已读取{frame_idx}/{total_frames}帧 "
                         f"({frame_idx*100/total_frames:.1f}%)"
@@ -254,8 +262,17 @@ class HistoryVideoService:
                     if frame_idx < total_frames * 0.9:
                         logger.warning(f"视频提前结束! 预期{total_frames}帧,实际{frame_idx}帧")
                     break
-                frame_idx += 1
-                read_queue.put((frame_idx, frame))
+
+                batch_frames = [frame for _, frame in batch_items]
+                batch_tensor, metas, pre_profile_sum = self.detection_engine.yolo_detector.preprocess_batch(
+                    batch_frames, use_1280=True,
+                )
+                read_queue.put({
+                    "items": batch_items,
+                    "batch_tensor": batch_tensor,
+                    "metas": metas,
+                    "pre_profile_sum": pre_profile_sum,
+                })
         finally:
             read_queue.put(None)
             cap.release()
@@ -266,18 +283,29 @@ class HistoryVideoService:
         out: cv2.VideoWriter,
         target_size: tuple = None,
     ):
-        """线程B: 专职写盘(可选resize), 队列满时阻塞, 不丢帧"""
+        """线程B: 渲染(可选)+resize(可选)+写盘, 队列满时阻塞, 不丢帧"""
         written = 0
         try:
             while True:
                 item = write_queue.get()
                 if item is None:
                     break
+
+                if isinstance(item, dict) and "draw_payload" in item:
+                    dp = item["draw_payload"]
+                    frame_to_write = self.detection_engine.render_frame(
+                        dp["frame"], dp["filtered_result"],
+                        dp["forward_count"], dp["backward_count"],
+                    )
+                else:
+                    frame_to_write = item
+
                 if target_size is not None:
-                    item = cv2.resize(item, target_size, interpolation=cv2.INTER_LINEAR)
-                out.write(item)
+                    frame_to_write = cv2.resize(frame_to_write, target_size, interpolation=cv2.INTER_LINEAR)
+                out.write(frame_to_write)
                 written += 1
                 del item
+                del frame_to_write
         finally:
             out.release()
             logger.info(f"写盘线程结束: 已写入{written}帧")
@@ -345,11 +373,12 @@ class HistoryVideoService:
                 )
                 writer.start()
             
+            batch_size = max(1, int(getattr(settings, "HISTORY_INFERENCE_BATCH_SIZE", 4)))
             read_q = queue.Queue(maxsize=settings.HISTORY_FRAME_QUEUE_MAXSIZE)
             
             reader = threading.Thread(
                 target=self._reader_thread,
-                args=(str(video_path), read_q, total_frames),
+                args=(str(video_path), read_q, total_frames, batch_size),
                 daemon=True,
             )
             reader.start()
@@ -360,6 +389,7 @@ class HistoryVideoService:
             prof_infer_ms = 0.0
             prof_other_ms = 0.0
             prof_count = 0
+            prof_detail = {}
             process_start_time = time.time()
             last_frame_idx = 0
             
@@ -368,93 +398,119 @@ class HistoryVideoService:
                     logger.critical(f"历史视频处理被紧急停止: task_id={self.task_id}")
                     break
                 
-                item = await asyncio.get_event_loop().run_in_executor(
+                batch_payload = await asyncio.get_event_loop().run_in_executor(
                     None, read_q.get
                 )
-                if item is None:
+                if batch_payload is None:
                     break
                 
-                frame_idx, frame = item
-                last_frame_idx = frame_idx
+                batch_items = batch_payload["items"]
+                batch_frames = [frame for _, frame in batch_items]
                 
-                t_infer_start = time.perf_counter()
-                processed_frame, stats = await self.detection_engine.process_frame(
-                    frame, skip_draw=not self.need_video
+                t_batch_start = time.perf_counter()
+                batch_results, detector_profile = await self.detection_engine.run_detection_batch_preprocessed(
+                    batch_frames,
+                    batch_payload["batch_tensor"],
+                    batch_payload["metas"],
+                    batch_payload["pre_profile_sum"],
+                    use_1280=True,
                 )
-                t_infer_end = time.perf_counter()
-                prof_infer_ms += (t_infer_end - t_infer_start) * 1000
+                t_batch_end = time.perf_counter()
                 
-                t_other_start = time.perf_counter()
-                if self.detection_engine.get_occlusion_status():
-                    should_save = False
-                    if len(self.abnormal_frames) < self.max_abnormal_frames:
-                        current_time = time.time()
-                        elapsed = current_time - self.video_start_time
-                        
-                        if self.last_abnormal_frame_time is None:
-                            should_save = True
-                        else:
-                            if (elapsed - self.last_abnormal_frame_time) >= self.abnormal_frame_interval:
+                for (frame_idx, frame), detection_result in zip(batch_items, batch_results):
+                    last_frame_idx = frame_idx
+                    
+                    t_infer_start = time.perf_counter()
+                    processed_frame, stats, frame_is_crowded, draw_payload = await self.detection_engine.process_frame_with_detections(
+                        frame, detection_result,
+                        detector_profile=detector_profile,
+                        skip_draw=True,
+                        update_model_selection=False,
+                    )
+                    t_infer_end = time.perf_counter()
+                    prof_infer_ms += (t_batch_end - t_batch_start) * 1000 / len(batch_items) + (t_infer_end - t_infer_start) * 1000
+                    
+                    frame_profile = self.detection_engine.get_last_profile()
+                    for k, v in frame_profile.items():
+                        if isinstance(v, (int, float)):
+                            prof_detail[k] = prof_detail.get(k, 0.0) + float(v)
+                    
+                    t_other_start = time.perf_counter()
+                    if self.detection_engine.get_occlusion_status():
+                        should_save = False
+                        if len(self.abnormal_frames) < self.max_abnormal_frames:
+                            current_time = time.time()
+                            elapsed = current_time - self.video_start_time
+                            if self.last_abnormal_frame_time is None:
                                 should_save = True
+                            elif (elapsed - self.last_abnormal_frame_time) >= self.abnormal_frame_interval:
+                                should_save = True
+                        if should_save:
+                            save_frame = frame.copy()
+                            self.abnormal_frames.append((save_frame, f"frame_{frame_idx}"))
+                            self.last_abnormal_frame_time = time.time() - self.video_start_time
+                            logger.info(f"保存异常帧: 第{frame_idx}帧, 当前异常帧数={len(self.abnormal_frames)}")
                     
-                    if should_save:
-                        save_frame = processed_frame.copy() if self.need_video else frame.copy()
-                        self.abnormal_frames.append((save_frame, f"frame_{frame_idx}"))
-                        self.last_abnormal_frame_time = time.time() - self.video_start_time
+                    del frame
+                    t_other_end = time.perf_counter()
+                    prof_other_ms += (t_other_end - t_other_start) * 1000
+                    
+                    if self.need_video and write_q is not None and draw_payload is not None:
+                        write_q.put({"draw_payload": draw_payload})
+                    elif self.need_video:
+                        del processed_frame
+                    
+                    processed_count += 1
+                    prof_count += 1
+                    final_stats = stats
+                    
+                    if processed_count % profile_interval == 0:
+                        algo_progress = round(last_frame_idx * 100 / total_frames, 2) if total_frames > 0 else 0.0
+                        overall_progress = round(50.0 + algo_progress * 0.5, 2)
+                        
+                        avg_infer = prof_infer_ms / prof_count if prof_count > 0 else 0
+                        avg_other = prof_other_ms / prof_count if prof_count > 0 else 0
+                        elapsed_total = time.time() - process_start_time
+                        fps_actual = processed_count / elapsed_total if elapsed_total > 0 else 0
+                        
+                        q_info = ""
+                        if self.need_video and write_q is not None:
+                            q_info = f" read_q={read_q.qsize()} write_q={write_q.qsize()}"
+                        else:
+                            q_info = f" read_q={read_q.qsize()}"
+                        
+                        detail_str = ""
+                        if prof_count > 0 and prof_detail:
+                            avg_d = {k: v / prof_count for k, v in prof_detail.items() if isinstance(v, (int, float))}
+                            parts = []
+                            for k in ("onnx_ms", "pre_ms", "crop_ms", "det_post_ms", "filter_ms", "track_ms", "draw_ms"):
+                                if k in avg_d and avg_d[k] > 0.01:
+                                    parts.append(f"{k}={avg_d[k]:.1f}")
+                            if parts:
+                                detail_str = f" [{', '.join(parts)}]"
+                        
                         logger.info(
-                            f"保存异常帧: 第{frame_idx}帧, "
-                            f"当前异常帧数={len(self.abnormal_frames)}"
+                            f"[Profile] {last_frame_idx}/{total_frames} ({algo_progress:.1f}%) "
+                            f"infer+draw={avg_infer:.1f}ms other={avg_other:.1f}ms"
+                            f"{q_info} FPS={fps_actual:.1f} batch={batch_size}{detail_str}"
                         )
-                
-                del frame
-                t_other_end = time.perf_counter()
-                prof_other_ms += (t_other_end - t_other_start) * 1000
-                
-                if self.need_video and write_q is not None:
-                    write_q.put(processed_frame)
-                elif self.need_video:
-                    del processed_frame
-                
-                processed_count += 1
-                prof_count += 1
-                final_stats = stats
-                
-                if processed_count % profile_interval == 0:
-                    algo_progress = round(last_frame_idx * 100 / total_frames, 2) if total_frames > 0 else 0.0
-                    overall_progress = round(50.0 + algo_progress * 0.5, 2)
-                    
-                    avg_infer = prof_infer_ms / prof_count
-                    avg_other = prof_other_ms / prof_count
-                    elapsed_total = time.time() - process_start_time
-                    fps_actual = processed_count / elapsed_total if elapsed_total > 0 else 0
-                    
-                    q_info = ""
-                    if self.need_video and write_q is not None:
-                        q_info = f" read_q={read_q.qsize()} write_q={write_q.qsize()}"
-                    else:
-                        q_info = f" read_q={read_q.qsize()}"
-                    
-                    logger.info(
-                        f"[Profile] {last_frame_idx}/{total_frames} ({algo_progress:.1f}%) "
-                        f"infer+draw={avg_infer:.1f}ms other={avg_other:.1f}ms"
-                        f"{q_info} FPS={fps_actual:.1f}"
-                    )
-                    self.memory_monitor.log_memory_usage(f"处理{last_frame_idx}帧")
-                    
-                    self.progress_mgr.update_progress(
-                        task_id=self.task_id,
-                        stage=TaskStage.ALGORITHM_PROCESSING,
-                        stage_progress=algo_progress,
-                        overall_progress=overall_progress,
-                        processed_frames=processed_count,
-                        message=f"算法处理中: {last_frame_idx}/{total_frames}帧"
-                    )
-                    
-                    prof_infer_ms = 0.0
-                    prof_other_ms = 0.0
-                    prof_count = 0
-                    
-                    gc.collect()
+                        self.memory_monitor.log_memory_usage(f"处理{last_frame_idx}帧")
+                        
+                        self.progress_mgr.update_progress(
+                            task_id=self.task_id,
+                            stage=TaskStage.ALGORITHM_PROCESSING,
+                            stage_progress=algo_progress,
+                            overall_progress=overall_progress,
+                            processed_frames=processed_count,
+                            message=f"算法处理中: {last_frame_idx}/{total_frames}帧"
+                        )
+                        
+                        prof_infer_ms = 0.0
+                        prof_other_ms = 0.0
+                        prof_detail = {}
+                        prof_count = 0
+                        
+                        gc.collect()
             
             if write_q is not None:
                 write_q.put(None)

@@ -196,7 +196,7 @@ QUEUED -> PROCESSING -> COMPLETED / FAILED
 - 任务排队：`MAX_HISTORY_QUEUE_SIZE` + `HISTORY_QUEUE_TIMEOUT`
 - 等待预估：`HISTORY_AVG_PROCESS_TIME`
 
-详细说明见 `service/docs/排队功能说明.md` 与 `service/docs/排队功能接口文档.md`。
+详细说明见 `service/docs/README.md` 与 `service/docs/01_功能与接口/03_任务排队接口文档.md`。
 
 ## 回调与输出
 
@@ -239,8 +239,11 @@ CALLBACK_URL_ONLINE
 
 ## 相关文档
 
-- `service/docs/排队功能说明.md`
-- `service/docs/排队功能接口文档.md`
-- `service/docs/进度上报接口文档.md`
-- `service/docs/遮挡检测功能说明.md`
-- `service/docs/历史视频点数功能说明.md`
+- `service/docs/00_只看这5份就能上手.md`
+- `service/docs/00_历史视频提速与8batch主文档.md`
+- `service/docs/00_实时点数内存保护主文档.md`
+- `service/docs/README.md`
+- `service/docs/01_功能与接口/03_任务排队接口文档.md`
+- `service/docs/01_功能与接口/02_进度上报接口文档.md`
+- `service/docs/01_功能与接口/05_异常帧保存和回调流程.md`
+- `service/docs/01_功能与接口/01_历史视频点数功能说明.md`

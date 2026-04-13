@@ -90,6 +90,7 @@ class Settings(BaseSettings):
     HISTORY_WRITER_QUEUE_MAXSIZE: int = Field(default=128, description="历史任务写盘缓冲队列大小")
     HISTORY_OUTPUT_WIDTH: int = Field(default=1920, description="历史视频输出宽度(0=保持原始分辨率)")
     HISTORY_OUTPUT_HEIGHT: int = Field(default=1080, description="历史视频输出高度(0=保持原始分辨率)")
+    HISTORY_INFERENCE_BATCH_SIZE: int = Field(default=4, description="历史任务批量推理批大小")
 
     # ==================== 并发控制配置 ====================
     MAX_CONCURRENT_STREAMS: int = Field(default=1, description="最大并发视频流数量（共享测试机建议为1）")

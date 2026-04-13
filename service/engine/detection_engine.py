@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 import os
 import cv2
 import yaml
+import time
 import asyncio
 import numpy as np
 from typing import Optional, Tuple, Dict, Any
@@ -72,6 +73,7 @@ class DetectionEngine:
         self.cfg = None
         self.ref_line_points = None
         self.display_config = None
+        self.last_profile: Dict[str, Any] = {}
     
     async def initialize(self):
         """初始化检测引擎"""
@@ -164,9 +166,17 @@ class DetectionEngine:
                 )
                 logger.info("YOLO检测器初始化成功")
             
+            try:
+                import onnxruntime as ort
+                available = ort.get_available_providers()
+                logger.info(f"ONNXRuntime可用Providers: {available}")
+                if "CUDAExecutionProvider" not in available:
+                    logger.warning("CUDAExecutionProvider不可用,推理将使用CPU,性能会很慢!")
+            except Exception as e:
+                logger.warning(f"GPU provider检查失败: {e}")
+            
             if settings.WARMUP_ENABLED:
                 logger.info("执行检测器warmup...")
-                import numpy as np
                 dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
                 self.yolo_detector.set_img_area((1080, 1920))
                 _ = self.yolo_detector.run_inference(dummy)
@@ -298,52 +308,61 @@ class DetectionEngine:
                 self.tracker.set_image_size((w, h))
                 self.yolo_detector.set_img_area((h, w))
             
-            # 将CPU/GPU密集型的YOLO推理放到专用线程池执行,避免阻塞事件循环
-            # 使用专用线程池而非默认线程池,确保WebSocket响应不被阻塞
+            t_infer_start = time.perf_counter()
+            
             loop = asyncio.get_event_loop()
             boxes_xyxy, scores, cls_ids, other_boxes_mask = await loop.run_in_executor(
-                _yolo_executor,  # 使用专用线程池
+                _yolo_executor,
                 self._run_yolo_inference,
                 frame
             )
+            detector_profile = getattr(self.yolo_detector, "last_profile", {}) or {}
             
-            # 过滤和跟踪(这些操作较快,可以同步执行)
+            t_filter_start = time.perf_counter()
             detections, xywh_original_dets = self.detection_filter.filter_boxes_nms(
                 boxes_xyxy, scores, cls_ids
             )
+            t_filter_end = time.perf_counter()
+            
+            t_track_start = time.perf_counter()
             self.tracker.update_raw_detections(xywh_original_dets)
             tracked = self.tracker.update(detections, other_boxes_mask, self.frame_count + 1)
             self.yolo_detector.update_selected_sess(tracked)
             filtered_result = self.detection_filter.filter_tracked_and_cleanup(
                 tracked, self.tracker, self.frame_count + 1
             )
+            t_track_end = time.perf_counter()
             
-            # 检测遮挡
             self.occlusion_detected = self.tracker.get_occlusion_det()
+            ocr_ms = 0.0
             if self.occlusion_detected and self.ocr_recognizer:
+                t_ocr_start = time.perf_counter()
                 try:
                     ocr_text = self.ocr_recognizer.extract_text_from_region(frame, self.ocr_crop_region)
                     logger.warning(f"⚠️ 检测到遮挡! OCR时间戳: {ocr_text}")
                 except Exception as e:
                     logger.warning(f"⚠️ 检测到遮挡! OCR识别失败: {e}")
+                finally:
+                    ocr_ms = (time.perf_counter() - t_ocr_start) * 1000
             
+            self._update_counting_state(filtered_result)
+            
+            draw_ms = 0.0
             if skip_draw:
                 canvas = frame
             else:
-                canvas = frame.copy()
-                self._draw_detections(canvas, filtered_result)
+                t_draw_start = time.perf_counter()
+                canvas = self.render_frame(frame, filtered_result, self.pos_count, self.back_count)
+                draw_ms = (time.perf_counter() - t_draw_start) * 1000
             
-            # 更新统计
             self.frame_count += 1
             is_crowded = self.yolo_detector.is_using_1280()
             
-            # 定期清理过期的跟踪状态
             if self.frame_count % self.track_state_cleanup_interval == 0:
                 self._cleanup_tracking_states(filtered_result)
             
-            # 构建统计信息
             stats = CountingStats(
-                task_id=self.task_id,  # 添加task_id
+                task_id=self.task_id,
                 forward_count=self.pos_count,
                 backward_count=self.back_count,
                 net_count=self.pos_count - self.back_count,
@@ -352,47 +371,46 @@ class DetectionEngine:
                 frame_count=self.frame_count
             )
             
+            self.last_profile = {
+                "detector_name": detector_profile.get("detector_name", "unknown"),
+                "crop_ms": float(detector_profile.get("crop_ms", 0.0)),
+                "pre_ms": float(detector_profile.get("pre_ms", 0.0)),
+                "onnx_ms": float(detector_profile.get("onnx_ms", 0.0)),
+                "det_post_ms": float(detector_profile.get("det_post_ms", 0.0)),
+                "filter_ms": (t_filter_end - t_filter_start) * 1000,
+                "track_ms": (t_track_end - t_track_start) * 1000,
+                "draw_ms": draw_ms,
+                "ocr_ms": ocr_ms,
+                "infer_draw_ms": (time.perf_counter() - t_infer_start) * 1000,
+                "used_1280": detector_profile.get("used_1280", False),
+            }
+            
             return canvas, stats
         
         except Exception as e:
             logger.error(f"处理帧失败: {e}", exc_info=True)
             raise DetectionException(f"处理帧失败: {str(e)}")
     
+    def get_last_profile(self) -> Dict[str, Any]:
+        return self.last_profile.copy()
+    
     def _run_yolo_inference(self, frame: np.ndarray):
         """在线程池中运行YOLO推理(避免阻塞事件循环)"""
         return self.yolo_detector.run_inference(frame)
     
-    def _draw_detections(self, canvas: np.ndarray, filtered_result: list):
-        """绘制检测结果"""
+    def _update_counting_state(self, filtered_result: list):
         try:
             from math_utils import point_side
         except ImportError:
             from detection_modules.math_utils import point_side
-        
-        # 获取参考线坐标
         ref_x1, ref_y1 = self.ref_line_points["point_a"]
         ref_x2, ref_y2 = self.ref_line_points["point_b"]
-        
-        # 绘制检测框和跟踪
         for tid, trk_box, trk_score, trk_cls_id in filtered_result:
             x1, y1, w, h = trk_box
-            x2 = x1 + w
-            y2 = y1 + h
             cx = x1 + w / 2
             cy = y1 + h / 2
-            
-            # 绘制边界框
-            cv2.rectangle(canvas, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
-            
-            # 绘制ID和置信度
-            text = f"ID {tid} {trk_score:.2f}"
-            cv2.putText(canvas, text, (int(x1) + 2, int(y1) + 20),
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
-            
-            # 判断穿越
             prev_side = self.pig_cross_state.get(tid, None)
             cur_side = point_side(ref_x1, ref_y1, ref_x2, ref_y2, cx, cy)
-            
             if prev_side is None:
                 self.pig_cross_state[tid] = cur_side
             else:
@@ -407,18 +425,33 @@ class DetectionEngine:
                     else:
                         self.back_count += 1
                     self.pig_cross_state[tid] = cur_side
-        
-        # 绘制参考线
+
+    def _draw_detections(self, canvas: np.ndarray, filtered_result: list,
+                         forward_count: int, backward_count: int):
+        ref_x1, ref_y1 = self.ref_line_points["point_a"]
+        ref_x2, ref_y2 = self.ref_line_points["point_b"]
+        for tid, trk_box, trk_score, trk_cls_id in filtered_result:
+            x1, y1, w, h = trk_box
+            x2 = x1 + w
+            y2 = y1 + h
+            cv2.rectangle(canvas, (int(x1), int(y1)), (int(x2), int(y2)), (0, 255, 0), 2)
+            text = f"ID {tid} {trk_score:.2f}"
+            cv2.putText(canvas, text, (int(x1) + 2, int(y1) + 20),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
         cv2.line(canvas, (ref_x1, ref_y1), (ref_x2, ref_y2), (0, 0, 255), 2)
-        
-        # 绘制统计信息
         text_color = self.display_config.get("text_color", [0, 255, 0])
-        cv2.putText(canvas, f"Forward: {self.pos_count}", (20, 40),
+        cv2.putText(canvas, f"Forward: {forward_count}", (20, 40),
                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
-        cv2.putText(canvas, f"Backward: {self.back_count}", (20, 80),
+        cv2.putText(canvas, f"Backward: {backward_count}", (20, 80),
                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
-        cv2.putText(canvas, f"Net: {self.pos_count - self.back_count}", (20, 120),
+        cv2.putText(canvas, f"Net: {forward_count - backward_count}", (20, 120),
                    cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
+
+    def render_frame(self, frame: np.ndarray, filtered_result: list,
+                     forward_count: int, backward_count: int) -> np.ndarray:
+        canvas = frame.copy()
+        self._draw_detections(canvas, filtered_result, forward_count, backward_count)
+        return canvas
     
     def _cleanup_tracking_states(self, filtered_result: list):
         """
@@ -473,14 +506,191 @@ class DetectionEngine:
         )
     
     def get_occlusion_status(self) -> bool:
-        """
-        获取当前帧是否检测到遮挡
-        
-        Returns:
-            bool: True表示检测到遮挡,False表示无遮挡
-        """
         return self.occlusion_detected
-    
+
+    async def run_detection_batch(
+        self,
+        frames: list,
+        use_1280=None,
+    ):
+        if not self.initialized:
+            raise DetectionException("Detection engine not initialized")
+        if not frames:
+            return [], {}
+        if self.frame_count == 0:
+            h, w = frames[0].shape[:2]
+            self.tracker.set_image_size((w, h))
+            self.yolo_detector.set_img_area((h, w))
+        loop = asyncio.get_event_loop()
+        results, profile = await loop.run_in_executor(
+            _yolo_executor, self._run_yolo_batch_inference, frames, use_1280,
+        )
+        return results, profile
+
+    async def run_detection_batch_preprocessed(
+        self,
+        frames: list,
+        batch_tensor: np.ndarray,
+        metas: list,
+        pre_profile_sum: Dict[str, Any],
+        use_1280=None,
+    ):
+        if not self.initialized:
+            raise DetectionException("Detection engine not initialized")
+        if not frames:
+            return [], {}
+        if self.frame_count == 0:
+            h, w = frames[0].shape[:2]
+            self.tracker.set_image_size((w, h))
+            self.yolo_detector.set_img_area((h, w))
+        loop = asyncio.get_event_loop()
+        results, profile = await loop.run_in_executor(
+            _yolo_executor,
+            self._run_yolo_batch_inference_preprocessed,
+            batch_tensor, metas, pre_profile_sum, use_1280,
+        )
+        return results, profile
+
+    async def run_detection_batch_reader_prepared(
+        self,
+        frames: list,
+        prepared_frames: list,
+        metas: list,
+        reader_profile_sum: Dict[str, Any],
+        use_1280=None,
+    ):
+        if not self.initialized:
+            raise DetectionException("Detection engine not initialized")
+        if not frames:
+            return [], {}
+        if self.frame_count == 0:
+            h, w = frames[0].shape[:2]
+            self.tracker.set_image_size((w, h))
+            self.yolo_detector.set_img_area((h, w))
+        loop = asyncio.get_event_loop()
+        results, profile = await loop.run_in_executor(
+            _yolo_executor,
+            self._run_yolo_batch_inference_reader_prepared,
+            prepared_frames, metas, reader_profile_sum, use_1280,
+        )
+        return results, profile
+
+    def _run_yolo_batch_inference(self, frames, use_1280=None):
+        return self.yolo_detector.run_inference_batch(frames, use_1280=use_1280)
+
+    def _run_yolo_batch_inference_preprocessed(self, batch_tensor, metas, pre_profile_sum, use_1280=None):
+        return self.yolo_detector.run_inference_batch_preprocessed(
+            batch_tensor, metas, pre_profile_sum, use_1280=use_1280,
+        )
+
+    def _run_yolo_batch_inference_reader_prepared(self, prepared_frames, metas, reader_profile_sum, use_1280=None):
+        return self.yolo_detector.run_inference_batch_reader_prepared(
+            prepared_frames, metas, reader_profile_sum, use_1280=use_1280,
+        )
+
+    async def process_frame_with_detections(
+        self,
+        frame: np.ndarray,
+        detection_result,
+        detector_profile: Optional[Dict[str, Any]] = None,
+        skip_draw: bool = False,
+        update_model_selection: bool = False,
+    ):
+        if not self.initialized:
+            raise DetectionException("检测引擎未初始化")
+        try:
+            t_infer_start = time.perf_counter()
+            boxes_xyxy, scores, cls_ids, other_boxes_mask = detection_result
+
+            t_filter_start = time.perf_counter()
+            detections, xywh_original_dets = self.detection_filter.filter_boxes_nms(
+                boxes_xyxy, scores, cls_ids
+            )
+            t_filter_end = time.perf_counter()
+
+            t_track_start = time.perf_counter()
+            self.tracker.update_raw_detections(xywh_original_dets)
+            tracked = self.tracker.update(detections, other_boxes_mask, self.frame_count + 1)
+            if update_model_selection:
+                self.yolo_detector.update_selected_sess(tracked)
+            frame_is_crowded = self.yolo_detector.estimate_crowded(tracked)
+            filtered_result = self.detection_filter.filter_tracked_and_cleanup(
+                tracked, self.tracker, self.frame_count + 1
+            )
+            t_track_end = time.perf_counter()
+
+            self.occlusion_detected = self.tracker.get_occlusion_det()
+            ocr_ms = 0.0
+            if self.occlusion_detected and self.ocr_recognizer:
+                t_ocr_start = time.perf_counter()
+                try:
+                    ocr_text = self.ocr_recognizer.extract_text_from_region(frame, self.ocr_crop_region)
+                    logger.warning(f"⚠️ 检测到遮挡! OCR时间戳: {ocr_text}")
+                except Exception as e:
+                    logger.warning(f"⚠️ 检测到遮挡! OCR识别失败: {e}")
+                finally:
+                    ocr_ms = (time.perf_counter() - t_ocr_start) * 1000
+
+            self._update_counting_state(filtered_result)
+
+            draw_payload = None
+            draw_ms = 0.0
+            if skip_draw:
+                canvas = frame
+                draw_payload = {
+                    "frame": frame,
+                    "filtered_result": filtered_result,
+                    "forward_count": self.pos_count,
+                    "backward_count": self.back_count,
+                }
+            else:
+                t_draw_start = time.perf_counter()
+                canvas = self.render_frame(frame, filtered_result, self.pos_count, self.back_count)
+                draw_ms = (time.perf_counter() - t_draw_start) * 1000
+
+            self.frame_count += 1
+            if self.frame_count % self.track_state_cleanup_interval == 0:
+                self._cleanup_tracking_states(filtered_result)
+
+            stats = CountingStats(
+                task_id=self.task_id,
+                forward_count=self.pos_count,
+                backward_count=self.back_count,
+                net_count=self.pos_count - self.back_count,
+                total_tracked=len(filtered_result),
+                is_crowded=frame_is_crowded,
+                frame_count=self.frame_count
+            )
+
+            detector_profile = detector_profile or {}
+            detector_total_ms = (
+                float(detector_profile.get("crop_ms", 0.0))
+                + float(detector_profile.get("pre_ms", 0.0))
+                + float(detector_profile.get("onnx_ms", 0.0))
+                + float(detector_profile.get("det_post_ms", 0.0))
+            )
+            post_process_ms = (time.perf_counter() - t_infer_start) * 1000
+            self.last_profile = {
+                "detector_name": detector_profile.get("detector_name", "unknown"),
+                "crop_ms": float(detector_profile.get("crop_ms", 0.0)),
+                "pre_ms": float(detector_profile.get("pre_ms", 0.0)),
+                "onnx_ms": float(detector_profile.get("onnx_ms", 0.0)),
+                "det_post_ms": float(detector_profile.get("det_post_ms", 0.0)),
+                "filter_ms": (t_filter_end - t_filter_start) * 1000,
+                "track_ms": (t_track_end - t_track_start) * 1000,
+                "draw_ms": draw_ms,
+                "ocr_ms": ocr_ms,
+                "infer_draw_ms": detector_total_ms + post_process_ms,
+                "batch_size": detector_profile.get("batch_size", 1),
+                "used_1280": detector_profile.get("used_1280", False),
+            }
+
+            return canvas, stats, frame_is_crowded, draw_payload
+
+        except Exception as e:
+            logger.error(f"处理帧失败: {e}", exc_info=True)
+            raise DetectionException(f"处理帧失败: {str(e)}")
+
     async def cleanup(self):
         """清理资源"""
         logger.info("清理检测引擎资源...")

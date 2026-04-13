@@ -1,3 +1,5 @@
+import time
+
 import cv2
 import numpy as np
 import onnxruntime as ort
@@ -6,15 +8,6 @@ from yolo_onnx_detector import generate_big_boxes_mask
 
 
 class YoloOnnxCropDetector:
-    """
-    中心裁剪适配检测器 — 保持 run_inference() 返回结构与 YOLOONNXDetector 完全一致。
-
-    流程:
-      1. 原始图 center-crop 为正方形 (L_crop = min(W, H))
-      2. resize 到模型输入尺寸 (model_input_size)
-      3. ONNX 推理 + NMS
-      4. 输出框逆映射回原始图坐标
-    """
 
     def __init__(
         self,
@@ -33,20 +26,20 @@ class YoloOnnxCropDetector:
         self.sess_640 = ort.InferenceSession(model_path_640, providers=self.providers)
         self.input_name_640 = self.sess_640.get_inputs()[0].name
         self.output_name_640 = self.sess_640.get_outputs()[0].name
-        input_shape_640 = self.sess_640.get_inputs()[0].shape
-        self.INPUT_SIZE_640 = input_shape_640[2] if isinstance(input_shape_640[2], int) else 640
+        self.shape_640 = self.sess_640.get_inputs()[0].shape
+        self.INPUT_SIZE_640 = self.shape_640[2] if isinstance(self.shape_640[2], int) else 640
 
         self.sess_1280 = ort.InferenceSession(model_path_1280, providers=self.providers)
         self.input_name_1280 = self.sess_1280.get_inputs()[0].name
         self.output_name_1280 = self.sess_1280.get_outputs()[0].name
-        input_shape_1280 = self.sess_1280.get_inputs()[0].shape
-        self.INPUT_SIZE_1280 = input_shape_1280[2] if isinstance(input_shape_1280[2], int) else 1280
+        self.shape_1280 = self.sess_1280.get_inputs()[0].shape
+        self.INPUT_SIZE_1280 = self.shape_1280[2] if isinstance(self.shape_1280[2], int) else 1280
 
         for tag, sess in [("640", self.sess_640), ("1280", self.sess_1280)]:
             prov = sess.get_providers()[0]
             print(f"[CropDetector {tag}] Provider: {prov}")
             if "CPU" in prov:
-                print(f"  WARNING: {tag} model running on CPU — expect slow performance")
+                print(f"  WARNING: {tag} model running on CPU - expect slow performance")
 
         self.class_names = self._load_classes(class_path) if class_path else None
         self.pig_id = self.class_names.index("pig")
@@ -54,6 +47,7 @@ class YoloOnnxCropDetector:
         self.state_counter_1280 = 0
         self.selected_sess = self.sess_640
         self.img_area = None
+        self.last_profile: dict = {}
 
     def set_img_area(self, img_size: tuple):
         self.img_area = img_size[0] * img_size[1]
@@ -61,132 +55,340 @@ class YoloOnnxCropDetector:
     def is_using_1280(self) -> bool:
         return self.selected_sess is self.sess_1280
 
-    def update_selected_sess(self, tracked_list):
-        N1, A1 = 5, 0.0025
-        N2, A2 = 5, 0.15
-        N3 = 6
-        MIN_1280_FRAMES = 25
-
-        N = len(tracked_list)
+    def estimate_crowded(self, tracked_list):
+        n1, a1 = 5, 0.0025
+        n2, a2 = 5, 0.15
+        n3 = 6
+        n = len(tracked_list)
         if self.img_area is None:
             raise ValueError("img_area not initialized")
+        if n == 0:
+            return False
+        total_area = sum(tlwh[2] * tlwh[3] for _, tlwh, _, _ in tracked_list)
+        avg_area_ratio = (total_area / n) / self.img_area
+        total_area_ratio = total_area / self.img_area
+        return (
+            (n >= n1 and avg_area_ratio <= a1)
+            or (n >= n2 and total_area_ratio >= a2)
+            or (n >= n3)
+        )
 
-        if N == 0:
-            is_crowded = False
-        else:
-            total_area = sum(tlwh[2] * tlwh[3] for _, tlwh, _, _ in tracked_list)
-            avg_area_ratio = (total_area / N) / self.img_area
-            total_area_ratio = total_area / self.img_area
-            is_crowded = (
-                (N >= N1 and avg_area_ratio <= A1)
-                or (N >= N2 and total_area_ratio >= A2)
-                or (N >= N3)
-            )
-
+    def update_selected_sess(self, tracked_list):
+        min_1280_frames = 25
+        is_crowded = self.estimate_crowded(tracked_list)
         using_1280 = self.is_using_1280()
         if using_1280:
             self.state_counter_1280 += 1
-            if self.state_counter_1280 < MIN_1280_FRAMES:
+            if self.state_counter_1280 < min_1280_frames:
                 return
             if not is_crowded:
                 self.selected_sess = self.sess_640
                 self.state_counter_1280 = 0
-        else:
-            if is_crowded:
-                self.selected_sess = self.sess_1280
-                self.state_counter_1280 = 1
+        elif is_crowded:
+            self.selected_sess = self.sess_1280
+            self.state_counter_1280 = 1
+
+    def _get_session_bundle(self, use_1280=None):
+        if use_1280 is None:
+            use_1280 = self.is_using_1280()
+        if use_1280:
+            return self.sess_1280, self.input_name_1280, self.output_name_1280, self.shape_1280, self.INPUT_SIZE_1280, True
+        return self.sess_640, self.input_name_640, self.output_name_640, self.shape_640, self.INPUT_SIZE_640, False
+
+    @staticmethod
+    def _supports_batch(input_shape):
+        batch_dim = input_shape[0] if input_shape else None
+        if isinstance(batch_dim, int):
+            return batch_dim != 1
+        return True
+
+    @staticmethod
+    def _fixed_batch_size(input_shape):
+        batch_dim = input_shape[0] if input_shape else None
+        if isinstance(batch_dim, int) and batch_dim > 0:
+            return batch_dim
+        return None
 
     # ---- preprocessing ----
 
     def _center_crop(self, frame: np.ndarray):
-        """中心裁剪为正方形, 返回 (cropped, x_offset, y_offset, L_crop)"""
-        H, W = frame.shape[:2]
-        L = min(W, H)
-        x_off = (W - L) // 2
-        y_off = (H - L) // 2
-        cropped = frame[y_off : y_off + L, x_off : x_off + L]
-        return cropped, x_off, y_off, L
+        h, w = frame.shape[:2]
+        side = min(w, h)
+        x_off = (w - side) // 2
+        y_off = (h - side) // 2
+        cropped = frame[y_off:y_off + side, x_off:x_off + side]
+        return cropped, x_off, y_off, side
 
     def _preprocess(self, cropped: np.ndarray, model_input_size: int):
-        """resize + normalize → NCHW float32"""
+        t0 = time.perf_counter()
         img = cv2.resize(cropped, (model_input_size, model_input_size), interpolation=cv2.INTER_LINEAR)
+        t1 = time.perf_counter()
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        t2 = time.perf_counter()
         img = img.transpose(2, 0, 1)
-        img = np.expand_dims(img, axis=0).astype(np.float32) / 255.0
-        return img
+        t3 = time.perf_counter()
+        img = img.astype(np.float32) / 255.0
+        t4 = time.perf_counter()
+        img = np.expand_dims(img, axis=0)
+        t5 = time.perf_counter()
+        profile = {
+            "resize_ms": (t1 - t0) * 1000,
+            "cvt_ms": (t2 - t1) * 1000,
+            "transpose_ms": (t3 - t2) * 1000,
+            "norm_ms": (t4 - t3) * 1000,
+            "blob_ms": (t5 - t4) * 1000,
+        }
+        profile["pre_ms"] = sum(profile.values())
+        return img, profile
 
-    # ---- inference ----
+    def _preprocess_no_blob(self, cropped: np.ndarray, model_input_size: int):
+        t0 = time.perf_counter()
+        img = cv2.resize(cropped, (model_input_size, model_input_size), interpolation=cv2.INTER_LINEAR)
+        t1 = time.perf_counter()
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+        t2 = time.perf_counter()
+        img = img.transpose(2, 0, 1)
+        t3 = time.perf_counter()
+        img = img.astype(np.float32) / 255.0
+        t4 = time.perf_counter()
+        profile = {
+            "resize_ms": (t1 - t0) * 1000,
+            "cvt_ms": (t2 - t1) * 1000,
+            "transpose_ms": (t3 - t2) * 1000,
+            "norm_ms": (t4 - t3) * 1000,
+            "blob_ms": 0.0,
+        }
+        profile["pre_ms"] = sum(profile.values())
+        return img, profile
 
-    def run_inference(self, frame: np.ndarray):
-        """
-        与 YOLOONNXDetector.run_inference 兼容:
-        返回 (boxes_xyxy_cls0, scores_cls0, cls_ids_cls0, other_boxes_mask)
-        所有坐标为原始图坐标系。
-        """
-        H_orig, W_orig = frame.shape[:2]
+    def preprocess(self, frame: np.ndarray, use_1280=None):
+        _, _, _, _, model_input_size, _ = self._get_session_bundle(use_1280)
+        t_crop_start = time.perf_counter()
+        cropped, x_off, y_off, crop_side = self._center_crop(frame)
+        t_crop_end = time.perf_counter()
+        img, preprocess_profile = self._preprocess(cropped, model_input_size)
+        preprocess_profile["crop_ms"] = (t_crop_end - t_crop_start) * 1000
+        return img, (frame.shape[:2], x_off, y_off, crop_side, model_input_size), preprocess_profile
 
-        cropped, x_off, y_off, L_crop = self._center_crop(frame)
+    def preprocess_batch(self, frames, use_1280=None):
+        preprocessed = []
+        metas = []
+        profile_sum = {
+            "crop_ms": 0.0, "resize_ms": 0.0, "cvt_ms": 0.0,
+            "transpose_ms": 0.0, "norm_ms": 0.0, "blob_ms": 0.0, "pre_ms": 0.0,
+        }
+        _, _, _, _, model_input_size, _ = self._get_session_bundle(use_1280)
+        for frame in frames:
+            t_crop_start = time.perf_counter()
+            cropped, x_off, y_off, crop_side = self._center_crop(frame)
+            t_crop_end = time.perf_counter()
+            img, profile = self._preprocess_no_blob(cropped, model_input_size)
+            preprocessed.append(img)
+            metas.append((frame.shape[:2], x_off, y_off, crop_side, model_input_size))
+            profile_sum["crop_ms"] += (t_crop_end - t_crop_start) * 1000
+            for k in ("resize_ms", "cvt_ms", "transpose_ms", "norm_ms"):
+                profile_sum[k] += profile[k]
+        if not preprocessed:
+            return np.empty((0, 3, 0, 0), dtype=np.float32), metas, profile_sum
+        batch_tensor = np.stack(preprocessed, axis=0)
+        profile_sum["blob_ms"] = 0.0
+        profile_sum["pre_ms"] = sum(profile_sum[k] for k in ("resize_ms", "cvt_ms", "transpose_ms", "norm_ms", "blob_ms"))
+        return batch_tensor, metas, profile_sum
 
-        model_input_size = self.INPUT_SIZE_1280 if self.is_using_1280() else self.INPUT_SIZE_640
-        img = self._preprocess(cropped, model_input_size)
+    # ---- postprocess ----
 
-        if self.is_using_1280():
-            output_name, input_name = self.output_name_1280, self.input_name_1280
-        else:
-            output_name, input_name = self.output_name_640, self.input_name_640
-
-        preds = self.selected_sess.run([output_name], {input_name: img})[0]
-        preds = np.squeeze(preds)
-
+    def _postprocess_prediction(self, preds, meta):
+        frame_shape, x_off, y_off, crop_side, model_input_size = meta
+        h_orig, w_orig = frame_shape
         if preds.size == 0:
             preds = np.zeros((0, 6), dtype=np.float32)
         if preds.ndim == 1 and preds.shape[0] == 6:
             preds = preds.reshape(1, 6)
-
-        scale = L_crop / model_input_size
-
+        scale = crop_side / model_input_size
         boxes_xyxy_cls0, scores_cls0, cls_ids_cls0 = [], [], []
         boxes_xyxy_other = []
-
         for det in preds:
             if len(det) < 6:
                 continue
             x0, y0, x1, y1, score, cls_id = det
             cls_id = int(cls_id)
-
             if cls_id == self.pig_id and score < self.conf_thr_for_target:
                 continue
             if score < self.conf_thr_for_others:
                 continue
-
             ox0 = x0 * scale + x_off
             oy0 = y0 * scale + y_off
             ox1 = x1 * scale + x_off
             oy1 = y1 * scale + y_off
-
-            box = np.clip(
-                [ox0, oy0, ox1, oy1],
-                [0, 0, 0, 0],
-                [W_orig - 1, H_orig - 1, W_orig - 1, H_orig - 1],
-            )
-
+            box = np.clip([ox0, oy0, ox1, oy1], [0, 0, 0, 0], [w_orig - 1, h_orig - 1, w_orig - 1, h_orig - 1])
             if cls_id == self.pig_id:
                 boxes_xyxy_cls0.append(box)
                 scores_cls0.append(score)
                 cls_ids_cls0.append(cls_id)
             else:
                 boxes_xyxy_other.append(box)
-
         return (
             np.array(boxes_xyxy_cls0, dtype=np.float32),
             np.array(scores_cls0, dtype=np.float32),
             np.array(cls_ids_cls0, dtype=np.int32),
-            generate_big_boxes_mask(
-                np.array(boxes_xyxy_other, dtype=np.float32), (H_orig, W_orig)
-            ),
+            generate_big_boxes_mask(np.array(boxes_xyxy_other, dtype=np.float32), (h_orig, w_orig)),
         )
 
-    # ---- utils ----
+    # ---- inference ----
+
+    def run_inference(self, frame: np.ndarray, use_1280=None):
+        results, _ = self.run_inference_batch([frame], use_1280=use_1280)
+        return results[0]
+
+    def reader_prepare_batch(self, frames, use_1280=None):
+        _, _, _, _, model_input_size, _ = self._get_session_bundle(use_1280)
+        prepared_frames = []
+        metas = []
+        profile_sum = {
+            "crop_ms": 0.0, "resize_ms": 0.0, "cvt_ms": 0.0,
+            "transpose_ms": 0.0, "norm_ms": 0.0, "blob_ms": 0.0, "pre_ms": 0.0,
+        }
+        for frame in frames:
+            t_crop_start = time.perf_counter()
+            cropped, x_off, y_off, crop_side = self._center_crop(frame)
+            t_crop_end = time.perf_counter()
+            prepared_frames.append(cropped)
+            metas.append((frame.shape[:2], x_off, y_off, crop_side, model_input_size))
+            profile_sum["crop_ms"] += (t_crop_end - t_crop_start) * 1000
+        return prepared_frames, metas, profile_sum
+
+    def run_inference_batch_preprocessed(self, batch_tensor, metas, pre_profile_sum, use_1280=None):
+        sess, input_name, output_name, input_shape, _, use_1280 = self._get_session_bundle(use_1280)
+        effective_batch_size = len(metas)
+        fixed_batch_size = self._fixed_batch_size(input_shape)
+
+        if effective_batch_size == 0:
+            return [], {}
+
+        _profile_keys = ("crop_ms", "pre_ms", "resize_ms", "cvt_ms", "transpose_ms", "norm_ms", "blob_ms", "onnx_ms", "det_post_ms")
+
+        if fixed_batch_size and effective_batch_size > fixed_batch_size:
+            merged_results = []
+            profile_sum = {k: 0.0 for k in _profile_keys}
+            profile_sum.update({"detector_name": "crop-batch", "batch_size": effective_batch_size, "used_1280": use_1280})
+            processed = 0
+            start = 0
+            while start < effective_batch_size:
+                end = min(start + fixed_batch_size, effective_batch_size)
+                chunk_metas = metas[start:end]
+                chunk_pre = {k: float(pre_profile_sum.get(k, 0.0)) * len(chunk_metas) / effective_batch_size for k in _profile_keys[:7]}
+                chunk_results, chunk_profile = self.run_inference_batch_preprocessed(
+                    batch_tensor[start:end], chunk_metas, chunk_pre, use_1280=use_1280,
+                )
+                merged_results.extend(chunk_results)
+                chunk_count = len(chunk_metas)
+                processed += chunk_count
+                for k in _profile_keys:
+                    profile_sum[k] += float(chunk_profile.get(k, 0.0)) * chunk_count
+                start = end
+            for k in _profile_keys:
+                profile_sum[k] /= processed
+            self.last_profile = profile_sum
+            return merged_results, profile_sum
+
+        if fixed_batch_size and fixed_batch_size > effective_batch_size:
+            pad_count = fixed_batch_size - effective_batch_size
+            pad_tensor = np.repeat(batch_tensor[-1:], pad_count, axis=0)
+            batch_tensor = np.concatenate([batch_tensor, pad_tensor], axis=0)
+
+        t_onnx_start = time.perf_counter()
+        raw_preds = sess.run([output_name], {input_name: batch_tensor})[0]
+        t_onnx_end = time.perf_counter()
+
+        runtime_batch_size = batch_tensor.shape[0]
+        if runtime_batch_size == 1:
+            preds_list = [np.squeeze(raw_preds)]
+        elif getattr(raw_preds, "ndim", 0) >= 3 and raw_preds.shape[0] == runtime_batch_size:
+            preds_list = [np.squeeze(raw_preds[i]) for i in range(runtime_batch_size)]
+        else:
+            raise RuntimeError(f"Unsupported ONNX batch output shape: {getattr(raw_preds, 'shape', None)}")
+
+        t_post_start = time.perf_counter()
+        results = [self._postprocess_prediction(preds, meta) for preds, meta in zip(preds_list[:effective_batch_size], metas)]
+        t_post_end = time.perf_counter()
+
+        profile = {
+            "detector_name": "crop-batch",
+            "crop_ms": pre_profile_sum.get("crop_ms", 0.0) / effective_batch_size,
+            "pre_ms": pre_profile_sum.get("pre_ms", 0.0) / effective_batch_size,
+            "resize_ms": pre_profile_sum.get("resize_ms", 0.0) / effective_batch_size,
+            "cvt_ms": pre_profile_sum.get("cvt_ms", 0.0) / effective_batch_size,
+            "transpose_ms": pre_profile_sum.get("transpose_ms", 0.0) / effective_batch_size,
+            "norm_ms": pre_profile_sum.get("norm_ms", 0.0) / effective_batch_size,
+            "blob_ms": pre_profile_sum.get("blob_ms", 0.0) / effective_batch_size,
+            "onnx_ms": (t_onnx_end - t_onnx_start) * 1000 / effective_batch_size,
+            "det_post_ms": (t_post_end - t_post_start) * 1000 / effective_batch_size,
+            "batch_size": effective_batch_size,
+            "used_1280": use_1280,
+        }
+        self.last_profile = profile
+        return results, profile
+
+    def run_inference_batch_reader_prepared(self, prepared_frames, metas, reader_profile_sum, use_1280=None):
+        if not prepared_frames:
+            return [], {}
+        _, _, _, _, model_input_size, _ = self._get_session_bundle(use_1280)
+        tensors = []
+        pre_profile_sum = {
+            "crop_ms": float(reader_profile_sum.get("crop_ms", 0.0)),
+            "resize_ms": 0.0, "cvt_ms": 0.0, "transpose_ms": 0.0,
+            "norm_ms": 0.0, "blob_ms": 0.0, "pre_ms": 0.0,
+        }
+        for cropped in prepared_frames:
+            img, profile = self._preprocess(cropped, model_input_size)
+            tensors.append(img)
+            for k in ("resize_ms", "cvt_ms", "transpose_ms", "norm_ms", "blob_ms", "pre_ms"):
+                pre_profile_sum[k] += profile[k]
+        batch_tensor = np.concatenate(tensors, axis=0)
+        return self.run_inference_batch_preprocessed(batch_tensor, metas, pre_profile_sum, use_1280=use_1280)
+
+    def run_inference_batch(self, frames, use_1280=None):
+        if not frames:
+            return [], {}
+
+        sess, input_name, output_name, input_shape, _, use_1280 = self._get_session_bundle(use_1280)
+        batch_size = len(frames)
+        fixed_batch_size = self._fixed_batch_size(input_shape)
+        _profile_keys = ("crop_ms", "pre_ms", "resize_ms", "cvt_ms", "transpose_ms", "norm_ms", "blob_ms", "onnx_ms", "det_post_ms")
+
+        if fixed_batch_size and fixed_batch_size > 1 and batch_size > fixed_batch_size:
+            merged_results = []
+            profile_sum = {k: 0.0 for k in _profile_keys}
+            profile_sum.update({"detector_name": "crop-batch", "batch_size": batch_size, "used_1280": use_1280})
+            processed = 0
+            for i in range(0, batch_size, fixed_batch_size):
+                chunk = frames[i:i + fixed_batch_size]
+                chunk_results, chunk_profile = self.run_inference_batch(chunk, use_1280=use_1280)
+                chunk_count = len(chunk)
+                merged_results.extend(chunk_results)
+                processed += chunk_count
+                for k in _profile_keys:
+                    profile_sum[k] += float(chunk_profile.get(k, 0.0)) * chunk_count
+            for k in _profile_keys:
+                profile_sum[k] /= processed
+            self.last_profile = profile_sum
+            return merged_results, profile_sum
+
+        if batch_size > 1 and not self._supports_batch(input_shape):
+            results = []
+            profile_sum = {k: 0.0 for k in _profile_keys}
+            profile_sum.update({"detector_name": "crop-batch-fallback", "batch_size": batch_size, "used_1280": use_1280})
+            for frame in frames:
+                results.append(self.run_inference(frame, use_1280=use_1280))
+                for k in _profile_keys:
+                    profile_sum[k] += self.last_profile.get(k, 0.0)
+            for k in _profile_keys:
+                profile_sum[k] /= batch_size
+            self.last_profile = profile_sum
+            return results, profile_sum
+
+        batch_tensor, metas, pre_profile_sum = self.preprocess_batch(frames, use_1280=use_1280)
+        return self.run_inference_batch_preprocessed(batch_tensor, metas, pre_profile_sum, use_1280=use_1280)
 
     @staticmethod
     def _load_classes(path: str):
