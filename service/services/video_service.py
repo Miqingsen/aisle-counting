@@ -10,12 +10,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import asyncio
 import cv2
+import json
 import numpy as np
 import httpx
 import subprocess
 import tempfile
-import gc  # 添加垃圾回收
-import time  # 添加时间戳记录
+import gc
+import time
 from contextlib import suppress
 from typing import Optional, Tuple, Dict, Any, List
 from datetime import datetime
@@ -73,6 +74,7 @@ class VideoProcessingService:
         self.first_frame_time: Optional[float] = None
         self.input_frame_sizes: List[int] = []  # 记录输入帧大小
         self.input_frame_resolutions: List[Tuple[int, int]] = []  # 记录输入帧分辨率
+        self.last_frame_profile: Dict[str, Any] = {}
         
         # 后台任务追踪
         self.background_tasks: List[asyncio.Task] = []
@@ -130,6 +132,7 @@ class VideoProcessingService:
             self.last_cleanup_time = datetime.now()
             self._stop_called = False
             self._emergency_stop_called = False
+            self.last_frame_profile = {}
             
             self.is_running = True
             self.frame_count = 0
@@ -286,6 +289,8 @@ class VideoProcessingService:
             return None, None
         
         try:
+            t_frame_start = time.perf_counter()
+
             # 紧急内存保护：如果帧列表异常大，强制清理
             if len(self.frames) > self.max_frames * 1.5:
                 logger.error(f"帧列表异常大({len(self.frames)})，强制清空！")
@@ -295,7 +300,9 @@ class VideoProcessingService:
                 self.memory_monitor.log_memory_usage("强制清空后")
             
             # 将字节流转换为numpy数组
+            t_decode_start = time.perf_counter()
             frame = self._decode_frame(frame_data)
+            decode_ms = (time.perf_counter() - t_decode_start) * 1000
             if frame is None:
                 logger.warning("帧解码失败")
                 return None, None
@@ -323,6 +330,7 @@ class VideoProcessingService:
             
             # 使用检测引擎处理帧
             processed_frame, stats = await self.detection_engine.process_frame(frame)
+            detector_profile = self.detection_engine.get_last_profile()
             
             # 检查遮挡并保存异常帧(带检测框的处理后帧,更便于分析)
             if self.detection_engine.get_occlusion_status():
@@ -357,7 +365,17 @@ class VideoProcessingService:
             if len(self.frames) >= self.max_frames:
                 logger.warning(f"帧数已达到上限({self.max_frames})，跳过此帧保存")
                 self.memory_monitor.log_memory_usage(f"达到帧数上限_当前{len(self.frames)}帧")
+                t_encode_start = time.perf_counter()
                 encoded_frame = self._encode_frame(processed_frame)
+                encode_ms = (time.perf_counter() - t_encode_start) * 1000
+                self._update_last_frame_profile(
+                    frame_data_size=len(frame_data),
+                    encoded_frame_size=len(encoded_frame) if encoded_frame else 0,
+                    decode_ms=decode_ms,
+                    encode_ms=encode_ms,
+                    detector_profile=detector_profile,
+                    total_ms_without_send=(time.perf_counter() - t_frame_start) * 1000,
+                )
                 return encoded_frame, stats
             
             # 保存处理后的帧（用于后续生成视频）
@@ -381,7 +399,17 @@ class VideoProcessingService:
                 logger.info(f"✓ 后台任务数: {len([t for t in self.background_tasks if not t.done()])}")
             
             # 将处理后的帧编码为字节流
+            t_encode_start = time.perf_counter()
             encoded_frame = self._encode_frame(processed_frame)
+            encode_ms = (time.perf_counter() - t_encode_start) * 1000
+            self._update_last_frame_profile(
+                frame_data_size=len(frame_data),
+                encoded_frame_size=len(encoded_frame) if encoded_frame else 0,
+                decode_ms=decode_ms,
+                encode_ms=encode_ms,
+                detector_profile=detector_profile,
+                total_ms_without_send=(time.perf_counter() - t_frame_start) * 1000,
+            )
             
             return encoded_frame, stats
         
@@ -401,43 +429,38 @@ class VideoProcessingService:
         
         return await self.detection_engine.get_stats()
     
-    def _log_input_stats(self):
-        """输出输入视频帧的统计信息"""
-        try:
-            if len(self.frame_receive_times) < 2:
-                return
-            
-            # 计算实际接收帧率
-            elapsed = self.frame_receive_times[-1] - self.frame_receive_times[0]
-            frame_count = len(self.frame_receive_times)
-            actual_fps = (frame_count - 1) / elapsed if elapsed > 0 else 0
-            
-            # 计算帧间隔统计
-            intervals = [
-                self.frame_receive_times[i+1] - self.frame_receive_times[i]
-                for i in range(len(self.frame_receive_times)-1)
-            ]
-            avg_interval = np.mean(intervals) if intervals else 0
-            std_interval = np.std(intervals) if intervals else 0
-            
-            # 帧大小统计
-            avg_size = np.mean(self.input_frame_sizes) if self.input_frame_sizes else 0
-            
-            # 分辨率统计
-            resolution = self.input_frame_resolutions[0] if self.input_frame_resolutions else (0, 0)
-            
-            logger.info("=" * 60)
-            logger.info(f"📊 输入视频帧统计 (前{frame_count}帧)")
-            logger.info(f"  实际接收帧率: {actual_fps:.2f} fps")
-            logger.info(f"  平均帧间隔: {avg_interval*1000:.2f} ms")
-            logger.info(f"  帧间隔标准差: {std_interval*1000:.2f} ms")
-            logger.info(f"  间隔稳定性: {'✅ 稳定' if std_interval < 0.05 else '⚠️ 波动较大'}")
-            logger.info(f"  分辨率: {resolution[0]}x{resolution[1]}")
-            logger.info(f"  平均帧大小: {avg_size/1024:.2f} KB")
-            logger.info(f"  估算码率: {(avg_size * actual_fps * 8 / 1024 / 1024):.2f} Mbps")
-            logger.info("=" * 60)
-        except Exception as e:
-            logger.warning(f"输出输入帧统计失败: {e}")
+    def _update_last_frame_profile(
+        self,
+        frame_data_size: int,
+        encoded_frame_size: int,
+        decode_ms: float,
+        encode_ms: float,
+        detector_profile: Dict[str, Any],
+        total_ms_without_send: float,
+    ) -> None:
+        """记录最近一帧的性能剖析，供 WebSocket 层补充 send_ms 后统一输出。"""
+        self.last_frame_profile = {
+            "frame_input_bytes": frame_data_size,
+            "frame_output_bytes": encoded_frame_size,
+            "decode_ms": float(decode_ms),
+            "crop_ms": float(detector_profile.get("crop_ms", 0.0)),
+            "pre_ms": float(detector_profile.get("pre_ms", 0.0)),
+            "infer_ms": float(detector_profile.get("onnx_ms", 0.0)),
+            "det_post_ms": float(detector_profile.get("det_post_ms", 0.0)),
+            "filter_ms": float(detector_profile.get("filter_ms", 0.0)),
+            "track_ms": float(detector_profile.get("track_ms", 0.0)),
+            "draw_ms": float(detector_profile.get("draw_ms", 0.0)),
+            "ocr_ms": float(detector_profile.get("ocr_ms", 0.0)),
+            "engine_total_ms": float(detector_profile.get("infer_draw_ms", 0.0)),
+            "encode_ms": float(encode_ms),
+            "total_ms_without_send": float(total_ms_without_send),
+            "detector_name": detector_profile.get("detector_name", "unknown"),
+            "used_1280": bool(detector_profile.get("used_1280", False)),
+        }
+
+    def get_last_frame_profile(self) -> Dict[str, Any]:
+        """获取最近一帧的性能剖析。"""
+        return self.last_frame_profile.copy()
     
     def _log_input_stats(self):
         """输出输入视频帧的统计信息"""
@@ -582,7 +605,7 @@ class VideoProcessingService:
         """
         try:
             # 编码图像为JPEG格式
-            success, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
+            success, buffer = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, settings.REALTIME_JPEG_QUALITY])
             
             if not success:
                 logger.error("编码视频帧失败")
@@ -1067,3 +1090,535 @@ class VideoProcessingService:
         
         except Exception as e:
             logger.error(f"发送回调失败: {e}", exc_info=True)
+
+    # ======================== 三段式流水线 ========================
+
+    async def run_pipeline(self, websocket) -> None:
+        """三段式流水线入口: Receiver -> Processor -> Sender + Watchdog"""
+        recv_q: asyncio.Queue = asyncio.Queue(maxsize=settings.REALTIME_RECV_QUEUE_SIZE)
+        send_q: asyncio.Queue = asyncio.Queue(maxsize=settings.REALTIME_SEND_QUEUE_SIZE)
+        control_q: asyncio.Queue = asyncio.Queue()
+
+        output_mode = getattr(self, "_output_mode", settings.REALTIME_OUTPUT_MODE)
+        batch_size = settings.REALTIME_BATCH_SIZE
+        batch_timeout_s = settings.REALTIME_BATCH_TIMEOUT_MS / 1000.0
+        jpeg_quality = settings.REALTIME_JPEG_QUALITY
+        low_freq_interval = settings.REALTIME_LOW_FREQ_INTERVAL
+        need_video = getattr(self, "_need_video", settings.REALTIME_NEED_VIDEO)
+        need_record = getattr(self, "_need_record", settings.REALTIME_NEED_RECORD)
+
+        self._pipeline_last_message_time = asyncio.get_event_loop().time()
+        self._pipeline_start_time = asyncio.get_event_loop().time()
+
+        logger.info(
+            f"[Pipeline] 启动三段式流水线: stream_id={self.stream_id}, "
+            f"recv_q={settings.REALTIME_RECV_QUEUE_SIZE}, send_q={settings.REALTIME_SEND_QUEUE_SIZE}, "
+            f"batch={batch_size}, timeout={settings.REALTIME_BATCH_TIMEOUT_MS}ms, "
+            f"output_mode={output_mode}, jpeg_quality={jpeg_quality}, "
+            f"need_video={need_video}, need_record={need_record}, "
+            f"idle_timeout={settings.WEBSOCKET_IDLE_TIMEOUT}s, max_conn={settings.WEBSOCKET_MAX_CONNECTION_TIME}s"
+        )
+
+        receiver_task = asyncio.create_task(
+            self._receiver_loop(websocket, recv_q, control_q)
+        )
+        processor_task = asyncio.create_task(
+            self._processor_loop(websocket, recv_q, send_q, control_q, batch_size, batch_timeout_s,
+                                 output_mode, jpeg_quality, low_freq_interval, need_video, need_record)
+        )
+        sender_task = asyncio.create_task(
+            self._sender_loop(websocket, send_q, output_mode, need_video, need_record)
+        )
+        watchdog_task = asyncio.create_task(
+            self._watchdog_loop(websocket)
+        )
+
+        all_tasks = [receiver_task, processor_task, sender_task, watchdog_task]
+        try:
+            done, pending = await asyncio.wait(
+                [receiver_task, watchdog_task],
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            self.is_running = False
+            for t in done:
+                if not t.cancelled():
+                    exc = t.exception()
+                    if exc:
+                        logger.error(f"[Pipeline] 协程异常退出: {exc}", exc_info=exc)
+
+            try:
+                await asyncio.wait_for(processor_task, timeout=5.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                processor_task.cancel()
+
+            try:
+                await asyncio.wait_for(sender_task, timeout=3.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                sender_task.cancel()
+        finally:
+            for t in all_tasks:
+                if not t.done():
+                    t.cancel()
+            await asyncio.gather(*all_tasks, return_exceptions=True)
+            logger.info(f"[Pipeline] 流水线已停止: stream_id={self.stream_id}")
+
+    async def _receiver_loop(self, websocket, recv_q: asyncio.Queue, control_q: asyncio.Queue) -> None:
+        """Receiver: 控制消息走control_q(无界), 视频帧走recv_q(有界,满时分段阻塞等待,不丢帧)"""
+        _PUT_SLICE = 0.1
+        try:
+            while self.is_running:
+                try:
+                    message = await asyncio.wait_for(websocket.receive(), timeout=30.0)
+                except asyncio.TimeoutError:
+                    continue
+
+                self._pipeline_last_message_time = asyncio.get_event_loop().time()
+
+                if message.get("type") == "websocket.disconnect":
+                    logger.info(f"[Receiver] 收到断开消息: stream_id={self.stream_id}")
+                    break
+
+                if "bytes" in message:
+                    frame_bytes = message["bytes"]
+                    if not frame_bytes:
+                        continue
+
+                    try:
+                        text = frame_bytes.decode("utf-8")
+                        data = json.loads(text)
+                        if "status" in data or "type" in data:
+                            await control_q.put(data)
+                            continue
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        pass
+
+                    frame_item = ("frame", frame_bytes, time.time())
+                    while self.is_running:
+                        try:
+                            await asyncio.wait_for(recv_q.put(frame_item), timeout=_PUT_SLICE)
+                            break
+                        except asyncio.TimeoutError:
+                            pass
+
+                elif "text" in message:
+                    try:
+                        data = json.loads(message["text"])
+                        await control_q.put(data)
+                    except json.JSONDecodeError as e:
+                        logger.error(f"[Receiver] JSON解析失败: {e}")
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            error_str = str(e)
+            if "ClientDisconnected" in error_str or "ConnectionClosed" in type(e).__name__:
+                logger.info(f"[Receiver] 客户端断开: stream_id={self.stream_id}")
+            else:
+                logger.error(f"[Receiver] 异常: {e}", exc_info=True)
+        finally:
+            self.is_running = False
+            try:
+                recv_q.put_nowait(None)
+            except asyncio.QueueFull:
+                try:
+                    recv_q.get_nowait()
+                except asyncio.QueueEmpty:
+                    pass
+                recv_q.put_nowait(None)
+            await control_q.put(None)
+
+    async def _processor_loop(
+        self,
+        websocket,
+        recv_q: asyncio.Queue,
+        send_q: asyncio.Queue,
+        control_q: asyncio.Queue,
+        batch_size: int,
+        batch_timeout_s: float,
+        output_mode: str,
+        jpeg_quality: int,
+        low_freq_interval: int,
+        need_video: bool = True,
+        need_record: bool = True,
+    ) -> None:
+        """Processor: 优先处理control_q(直接发送,不经send_q), 再微批凑帧处理"""
+        try:
+            while self.is_running:
+                should_break = await self._drain_control_q(control_q, websocket)
+                if should_break:
+                    break
+
+                batch_items = await self._collect_batch(recv_q, batch_size, batch_timeout_s)
+
+                if not batch_items:
+                    if not self.is_running:
+                        break
+                    continue
+
+                frames_decoded = []
+                receive_timestamps = []
+                frame_data_sizes = []
+                for _, raw_bytes, ts in batch_items:
+                    t0 = time.perf_counter()
+                    frame = self._decode_frame(raw_bytes)
+                    if frame is None:
+                        continue
+                    decode_ms = (time.perf_counter() - t0) * 1000.0
+                    frames_decoded.append((frame, decode_ms, len(raw_bytes)))
+                    receive_timestamps.append(ts)
+                    frame_data_sizes.append(len(raw_bytes))
+
+                if not frames_decoded:
+                    continue
+
+                if len(frames_decoded) > 1 and self.detection_engine:
+                    raw_frames = [f for f, _, _ in frames_decoded]
+                    det_results, batch_profile = await self.detection_engine.run_detection_batch(raw_frames)
+
+                    for idx, ((frame, decode_ms, raw_size), det_result) in enumerate(
+                        zip(frames_decoded, det_results)
+                    ):
+                        recv_ts = receive_timestamps[idx]
+                        processed_frame, stats, enc_bytes = await self._process_single_frame_pipeline(
+                            frame, decode_ms, raw_size, recv_ts,
+                            output_mode, jpeg_quality, low_freq_interval,
+                            det_result=det_result,
+                            update_model=(idx == len(frames_decoded) - 1),
+                            batch_profile=batch_profile,
+                            need_video=need_video, need_record=need_record,
+                        )
+                        await send_q.put(("frame", enc_bytes, stats, processed_frame))
+                else:
+                    for idx, (frame, decode_ms, raw_size) in enumerate(frames_decoded):
+                        recv_ts = receive_timestamps[idx]
+                        processed_frame, stats, enc_bytes = await self._process_single_frame_pipeline(
+                            frame, decode_ms, raw_size, recv_ts,
+                            output_mode, jpeg_quality, low_freq_interval,
+                            need_video=need_video, need_record=need_record,
+                        )
+                        await send_q.put(("frame", enc_bytes, stats, processed_frame))
+
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            logger.error(f"[Processor] 异常: {e}", exc_info=True)
+        finally:
+            await send_q.put(None)
+
+    async def _sender_loop(self, websocket, send_q: asyncio.Queue, output_mode: str,
+                           need_video: bool = True, need_record: bool = True) -> None:
+        """Sender: 从send_q取帧处理结果, send_bytes(可选) + 定期send_json(stats)"""
+        from service.schemas.video import WebSocketMessage
+        from service.utils import get_concurrency_manager
+        from service.utils.progress_manager import get_progress_manager
+
+        try:
+            while True:
+                item = await send_q.get()
+                if item is None:
+                    break
+
+                _, enc_bytes, stats, processed_frame = item
+
+                if not self.is_running:
+                    break
+
+                if need_video and enc_bytes is not None:
+                    t_send_start = time.perf_counter()
+                    await websocket.send_bytes(enc_bytes)
+                    send_ms = (time.perf_counter() - t_send_start) * 1000
+
+                    if (
+                        stats
+                        and settings.REALTIME_PERF_LOG_EVERY_N > 0
+                        and stats.frame_count % settings.REALTIME_PERF_LOG_EVERY_N == 0
+                    ):
+                        profile = self.get_last_frame_profile()
+                        total_no_send = float(profile.get("total_ms_without_send", 0.0))
+                        logger.info(
+                            f"[Pipeline] stream_id={self.stream_id}, "
+                            f"frame={stats.frame_count}, "
+                            f"output_mode={output_mode}, "
+                            f"batch_size={settings.REALTIME_BATCH_SIZE}, "
+                            f"decode={profile.get('decode_ms', 0):.1f}ms, "
+                            f"infer={profile.get('infer_ms', 0):.1f}ms, "
+                            f"track={profile.get('track_ms', 0):.1f}ms, "
+                            f"draw={profile.get('draw_ms', 0):.1f}ms, "
+                            f"encode={profile.get('encode_ms', 0):.1f}ms, "
+                            f"send={send_ms:.1f}ms, "
+                            f"total={total_no_send + send_ms:.1f}ms"
+                        )
+
+                if stats and stats.frame_count % 30 == 0:
+                    concurrency_mgr = get_concurrency_manager()
+                    await concurrency_mgr.update_stream_stats(
+                        stream_id=self.stream_id,
+                        frame_count=stats.frame_count,
+                        memory_mb=self.memory_monitor.get_memory_mb(),
+                    )
+
+                    progress_mgr = get_progress_manager()
+                    task_progress = progress_mgr.get_progress(stats.task_id)
+                    stats_data = stats.model_dump(mode="json", by_alias=True)
+                    if task_progress:
+                        stats_data["progress"] = task_progress.processed_frames
+                        stats_data["progressStatus"] = task_progress.status.value
+
+                    message = WebSocketMessage(type="stats", data=stats_data)
+                    await websocket.send_json(message.model_dump(mode="json"))
+
+                if need_record and processed_frame is not None:
+                    self._save_frame_to_buffer(processed_frame)
+
+        except asyncio.CancelledError:
+            pass
+        except Exception as e:
+            error_str = str(e)
+            if "ClientDisconnected" in error_str or "ConnectionClosed" in type(e).__name__:
+                logger.info(f"[Sender] 客户端断开: stream_id={self.stream_id}")
+            else:
+                logger.error(f"[Sender] 异常: {e}", exc_info=True)
+        finally:
+            self.is_running = False
+
+    # ======================== 流水线辅助方法 ========================
+
+    async def _collect_batch(
+        self, recv_q: asyncio.Queue, batch_size: int, timeout_s: float
+    ) -> list:
+        """从recv_q凑帧(纯视频帧, 无控制消息)"""
+        batch: list = []
+        deadline = asyncio.get_event_loop().time() + timeout_s
+
+        while len(batch) < batch_size:
+            remaining = deadline - asyncio.get_event_loop().time()
+            if remaining <= 0:
+                break
+            try:
+                item = await asyncio.wait_for(recv_q.get(), timeout=max(remaining, 0.001))
+                if item is None:
+                    self.is_running = False
+                    break
+                batch.append(item)
+            except asyncio.TimeoutError:
+                break
+
+        return batch
+
+    async def _process_single_frame_pipeline(
+        self,
+        frame: np.ndarray,
+        decode_ms: float,
+        raw_size: int,
+        receive_timestamp: float,
+        output_mode: str,
+        jpeg_quality: int,
+        low_freq_interval: int,
+        det_result=None,
+        update_model: bool = False,
+        batch_profile: Optional[Dict[str, Any]] = None,
+        need_video: bool = True,
+        need_record: bool = True,
+    ) -> tuple:
+        """处理单帧: detect/track/(draw)/(encode), 返回 (processed_frame_or_None, stats, enc_bytes_or_None)"""
+        t_frame_start = time.perf_counter()
+
+        current_time = receive_timestamp or time.time()
+        if self.first_frame_time is None:
+            self.first_frame_time = current_time
+        self.frame_receive_times.append(current_time - self.first_frame_time)
+
+        if len(self.input_frame_sizes) < 1000:
+            self.input_frame_sizes.append(raw_size)
+        if not self.input_frame_resolutions:
+            h, w = frame.shape[:2]
+            self.input_frame_resolutions.append((w, h))
+
+        if self.frame_count > 0 and (self.frame_count + 1) % 50 == 0:
+            self._log_input_stats()
+
+        want_send_frame = need_video and (
+            output_mode == "standard"
+            or (output_mode == "low_freq" and (self.frame_count % low_freq_interval == 0))
+        )
+        need_draw = want_send_frame or need_record
+
+        if det_result is not None and self.detection_engine:
+            skip_draw = not need_draw
+            processed_frame, stats, _, _ = await self.detection_engine.process_frame_with_detections(
+                frame, det_result,
+                detector_profile=batch_profile,
+                skip_draw=skip_draw,
+                update_model_selection=update_model,
+            )
+            detector_profile = self.detection_engine.get_last_profile()
+        elif self.detection_engine:
+            processed_frame, stats = await self.detection_engine.process_frame(frame, skip_draw=not need_draw)
+            detector_profile = self.detection_engine.get_last_profile()
+        else:
+            return None, None, None
+
+        if self.detection_engine and self.detection_engine.get_occlusion_status():
+            self._try_save_abnormal_frame(processed_frame, current_time)
+
+        self.frame_count += 1
+        stats.frame_count = self.frame_count
+
+        self.progress_mgr.update_progress(
+            task_id=self.task_id,
+            processed_frames=self.frame_count,
+            message=f"已处理{self.frame_count}帧",
+        )
+
+        enc_bytes = None
+        encode_ms = 0.0
+        if want_send_frame:
+            t_enc = time.perf_counter()
+            success, buffer = cv2.imencode(
+                ".jpg", processed_frame, [cv2.IMWRITE_JPEG_QUALITY, jpeg_quality]
+            )
+            encode_ms = (time.perf_counter() - t_enc) * 1000
+            if success:
+                enc_bytes = buffer.tobytes()
+
+        total_ms = (time.perf_counter() - t_frame_start) * 1000
+        self._update_last_frame_profile(
+            frame_data_size=raw_size,
+            encoded_frame_size=len(enc_bytes) if enc_bytes else 0,
+            decode_ms=decode_ms,
+            encode_ms=encode_ms,
+            detector_profile=detector_profile,
+            total_ms_without_send=total_ms,
+        )
+
+        out_frame = processed_frame if need_record else None
+        return out_frame, stats, enc_bytes
+
+    def _try_save_abnormal_frame(self, processed_frame: np.ndarray, current_time: float) -> None:
+        should_save = False
+        if len(self.abnormal_frames) < self.max_abnormal_frames:
+            if self.last_abnormal_frame_time is None:
+                should_save = True
+            elif current_time - self.last_abnormal_frame_time >= self.abnormal_frame_interval:
+                should_save = True
+        if should_save:
+            self.abnormal_frames.append((processed_frame.copy(), f"frame_{self.frame_count}"))
+            self.last_abnormal_frame_time = current_time
+
+    def _save_frame_to_buffer(self, processed_frame: np.ndarray) -> None:
+        """将处理后帧保存到视频缓冲区(含分段生成保护)"""
+        if len(self.frames) > self.max_frames * 1.5:
+            self.frames.clear()
+            gc.collect()
+            return
+
+        if len(self.frames) >= self.max_frames:
+            return
+
+        self.frames.append(processed_frame.copy())
+
+        if len(self.frames) >= self.max_frames:
+            frames_to_save = self.frames
+            self.frames = []
+            task = asyncio.create_task(
+                self._generate_segment_video_background(frames_to_save)
+            )
+            self.background_tasks.append(task)
+
+    async def _drain_control_q(self, control_q: asyncio.Queue, websocket) -> bool:
+        """非阻塞drain control_q, 直接通过websocket响应(不经send_q)。返回True表示收到stop或毒丸。"""
+        while True:
+            try:
+                item = control_q.get_nowait()
+            except asyncio.QueueEmpty:
+                return False
+            if item is None:
+                return True
+            await self._handle_pipeline_control(websocket, item)
+            msg_type = item.get("type") or item.get("status")
+            if msg_type == "stop":
+                return True
+        return False
+
+    async def _watchdog_loop(self, websocket) -> None:
+        """超时保护: 检查idle_timeout和max_connection_time, 超时时联动停止整条流水线"""
+        from service.core.exceptions import VideoStreamException
+        idle_timeout = settings.WEBSOCKET_IDLE_TIMEOUT
+        max_conn_time = settings.WEBSOCKET_MAX_CONNECTION_TIME
+
+        try:
+            while self.is_running:
+                await asyncio.sleep(5.0)
+                now = asyncio.get_event_loop().time()
+
+                elapsed = now - self._pipeline_start_time
+                if elapsed > max_conn_time:
+                    logger.warning(
+                        f"[Watchdog] 连接时长超限({elapsed:.0f}s > {max_conn_time}s), "
+                        f"停止流水线: stream_id={self.stream_id}"
+                    )
+                    self.is_running = False
+                    try:
+                        from service.schemas.video import WebSocketMessage
+                        msg = WebSocketMessage(
+                            type="error",
+                            data={"message": "连接超时", "details": f"连接时长超过{max_conn_time}秒"}
+                        )
+                        await websocket.send_json(msg.model_dump(mode="json"))
+                    except Exception:
+                        pass
+                    return
+
+                idle_secs = now - self._pipeline_last_message_time
+                if idle_secs > idle_timeout:
+                    logger.warning(
+                        f"[Watchdog] 空闲超时({idle_secs:.0f}s > {idle_timeout}s), "
+                        f"停止流水线: stream_id={self.stream_id}"
+                    )
+                    self.is_running = False
+                    try:
+                        from service.schemas.video import WebSocketMessage
+                        msg = WebSocketMessage(
+                            type="error",
+                            data={"message": "空闲超时", "details": f"超过{idle_timeout}秒未收到消息"}
+                        )
+                        await websocket.send_json(msg.model_dump(mode="json"))
+                    except Exception:
+                        pass
+                    return
+        except asyncio.CancelledError:
+            pass
+
+    async def _handle_pipeline_control(self, websocket, data: dict) -> None:
+        """在Sender协程中处理流水线内的控制消息"""
+        from service.schemas.video import WebSocketMessage
+
+        msg_type = data.get("type") or data.get("status")
+        logger.info(f"[Pipeline] 控制消息: stream_id={self.stream_id}, type={msg_type}")
+
+        if msg_type == "stop":
+            self.is_running = False
+            await self.stop()
+            message = WebSocketMessage(
+                type="status",
+                data={"status": "stopped", "message": "已停止,正在清理资源"},
+            )
+            await websocket.send_json(message.model_dump(mode="json"))
+
+        elif msg_type == "get_stats":
+            stats = await self.get_stats()
+            message = WebSocketMessage(
+                type="stats",
+                data=stats.model_dump(mode="json", by_alias=True) if stats else {},
+            )
+            await websocket.send_json(message.model_dump(mode="json"))
+
+        elif msg_type == "heartbeat":
+            message = WebSocketMessage(type="heartbeat", data={})
+            await websocket.send_json(message.model_dump(mode="json"))
+
+    def set_output_mode(self, mode: str) -> None:
+        self._output_mode = mode
+
+    def set_pipeline_flags(self, need_video: bool = True, need_record: bool = True) -> None:
+        self._need_video = need_video
+        self._need_record = need_record

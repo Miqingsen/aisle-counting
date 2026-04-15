@@ -15,6 +15,7 @@ from typing import Dict, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
+from service.core.config import settings
 from service.core.logger import get_logger
 from service.core.exceptions import WebSocketException
 from service.schemas.video import WebSocketMessage, CountingStats
@@ -99,7 +100,6 @@ async def video_stream_websocket(
     active_services[stream_id] = video_service
     
     # 超时控制
-    from service.core.config import settings
     connection_start_time = asyncio.get_event_loop().time()
     last_message_time = connection_start_time
     idle_timeout = settings.WEBSOCKET_IDLE_TIMEOUT
@@ -156,11 +156,13 @@ async def video_stream_websocket(
                         logger.info(f"🔍 收到文本消息: stream_id={stream_id}, text={text_preview}")
                     elif has_bytes:
                         bytes_size = len(message["bytes"])
-                        # 每10个视频帧记录一次
                         if not hasattr(video_service, '_frame_count_debug'):
                             video_service._frame_count_debug = 0
                         video_service._frame_count_debug += 1
-                        if video_service._frame_count_debug % 10 == 0:
+                        if (
+                            settings.REALTIME_RECEIVE_LOG_EVERY_N > 0
+                            and video_service._frame_count_debug % settings.REALTIME_RECEIVE_LOG_EVERY_N == 0
+                        ):
                             logger.info(f"🔍 收到视频帧: stream_id={stream_id}, size={bytes_size}字节, 累计={video_service._frame_count_debug}帧")
                     
                 except asyncio.TimeoutError:
@@ -346,18 +348,29 @@ async def handle_control_message(
     
     try:
         if msg_type == "start":
-            # 开始处理视频流
             config = data.get("config", {})
-            
-            # task_id直接使用stream_id(后端不传taskId参数)
-            logger.info(f"启动视频处理: stream_id={stream_id}, task_id={video_service.task_id}")
-            
+
+            output_mode = config.get("output_mode", settings.REALTIME_OUTPUT_MODE)
+            need_video = config.get("need_realtime_video", settings.REALTIME_NEED_VIDEO)
+            need_record = config.get("need_record_video", settings.REALTIME_NEED_RECORD)
+            video_service.set_output_mode(output_mode)
+            video_service.set_pipeline_flags(need_video=need_video, need_record=need_record)
+
+            logger.info(
+                f"启动视频处理: stream_id={stream_id}, task_id={video_service.task_id}, "
+                f"output_mode={output_mode}, need_video={need_video}, need_record={need_record}"
+            )
+
             await video_service.start(config)
             message = WebSocketMessage(
                 type="status",
-                data={"status": "started", "message": "视频流处理已开始"}
+                data={"status": "started", "message": "视频流处理已开始(流水线模式)"}
             )
             await websocket.send_json(message.model_dump(mode='json'))
+
+            await video_service.run_pipeline(websocket)
+
+            raise WebSocketDisconnect(code=1000, reason="Pipeline ended")
         
         elif msg_type == "stop":
             # 停止处理视频流
@@ -440,9 +453,26 @@ async def handle_video_frame(
         
         # 发送处理后的视频帧
         if processed_frame is not None:
-            # 只记录发送帧的日志（用于时间对比）
-            logger.info(f"[发送帧] stream_id={stream_id}, 大小={len(processed_frame)}字节, 帧号={stats.frame_count if stats else 'N/A'}")
+            if (
+                stats
+                and settings.REALTIME_SEND_LOG_EVERY_N > 0
+                and stats.frame_count % settings.REALTIME_SEND_LOG_EVERY_N == 0
+            ):
+                logger.info(
+                    f"[发送帧] stream_id={stream_id}, 大小={len(processed_frame)}字节, "
+                    f"帧号={stats.frame_count}"
+                )
+            t_send_start = time.perf_counter()
             await websocket.send_bytes(processed_frame)
+            send_ms = (time.perf_counter() - t_send_start) * 1000
+            _maybe_log_realtime_perf(
+                stream_id=stream_id,
+                frame_data_size=len(frame_data),
+                output_size=len(processed_frame),
+                send_ms=send_ms,
+                stats=stats,
+                video_service=video_service,
+            )
         else:
             logger.warning(f"处理后的帧为空，不发送: stream_id={stream_id}")
         
@@ -487,6 +517,48 @@ async def handle_video_frame(
         # 其他错误才记录详细堆栈
         logger.error(f"处理视频帧失败: {e}", exc_info=True)
         raise
+
+
+def _maybe_log_realtime_perf(
+    stream_id: str,
+    frame_data_size: int,
+    output_size: int,
+    send_ms: float,
+    stats: Optional[CountingStats],
+    video_service: VideoProcessingService,
+) -> None:
+    """按配置频率输出实时链路分段耗时日志。"""
+    if not stats or settings.REALTIME_PERF_LOG_EVERY_N <= 0:
+        return
+    if stats.frame_count % settings.REALTIME_PERF_LOG_EVERY_N != 0:
+        return
+
+    profile = video_service.get_last_frame_profile()
+    total_no_send_ms = float(profile.get("total_ms_without_send", 0.0))
+    total_with_send_ms = total_no_send_ms + send_ms
+
+    logger.info(
+        "实时性能: "
+        f"stream_id={stream_id}, "
+        f"frame={stats.frame_count}, "
+        f"detector={profile.get('detector_name', 'unknown')}, "
+        f"used_1280={profile.get('used_1280', False)}, "
+        f"in={frame_data_size}B, "
+        f"out={output_size}B, "
+        f"decode_ms={profile.get('decode_ms', 0.0):.1f}, "
+        f"crop_ms={profile.get('crop_ms', 0.0):.1f}, "
+        f"pre_ms={profile.get('pre_ms', 0.0):.1f}, "
+        f"infer_ms={profile.get('infer_ms', 0.0):.1f}, "
+        f"det_post_ms={profile.get('det_post_ms', 0.0):.1f}, "
+        f"filter_ms={profile.get('filter_ms', 0.0):.1f}, "
+        f"track_ms={profile.get('track_ms', 0.0):.1f}, "
+        f"draw_ms={profile.get('draw_ms', 0.0):.1f}, "
+        f"encode_ms={profile.get('encode_ms', 0.0):.1f}, "
+        f"send_ms={send_ms:.1f}, "
+        f"engine_ms={profile.get('engine_total_ms', 0.0):.1f}, "
+        f"total_no_send_ms={total_no_send_ms:.1f}, "
+        f"total_with_send_ms={total_with_send_ms:.1f}"
+    )
 
 
 async def send_error_message(websocket: WebSocket, message: str, details: str):

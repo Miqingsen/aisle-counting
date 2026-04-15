@@ -108,10 +108,24 @@ class Settings(BaseSettings):
     EMERGENCY_CHECK_INTERVAL: int = Field(default=1, description="紧急内存检查间隔（秒）")
     
     # ==================== WebSocket超时配置 ====================
-    WEBSOCKET_IDLE_TIMEOUT: int = Field(default=1800, description="WebSocket空闲超时（秒），30分钟")
-    WEBSOCKET_MAX_CONNECTION_TIME: int = Field(default=14400, description="WebSocket最大连接时长（秒），4小时")
+    WEBSOCKET_IDLE_TIMEOUT: int = Field(default=43200, description="WebSocket空闲超时（秒），12小时")
+    WEBSOCKET_MAX_CONNECTION_TIME: int = Field(default=43200, description="WebSocket最大连接时长（秒），12小时")
     WEBSOCKET_PING_INTERVAL: int = Field(default=120, description="WebSocket心跳ping间隔（秒），2分钟")
     WEBSOCKET_PING_TIMEOUT: int = Field(default=600, description="WebSocket心跳超时（秒），10分钟")
+    REALTIME_RECEIVE_LOG_EVERY_N: int = Field(default=0, description="实时链路接收帧日志频率，0表示关闭")
+    REALTIME_SEND_LOG_EVERY_N: int = Field(default=0, description="实时链路发送帧日志频率，0表示关闭")
+    REALTIME_PERF_LOG_EVERY_N: int = Field(default=300, description="实时链路性能日志频率，0表示关闭")
+    
+    # ==================== 实时流水线配置 ====================
+    REALTIME_RECV_QUEUE_SIZE: int = Field(default=32, description="实时接收队列大小")
+    REALTIME_SEND_QUEUE_SIZE: int = Field(default=16, description="实时发送队列大小")
+    REALTIME_BATCH_SIZE: int = Field(default=2, description="实时微批处理批大小")
+    REALTIME_BATCH_TIMEOUT_MS: int = Field(default=50, description="微批处理超时(ms),凑不够batch也发车")
+    REALTIME_OUTPUT_MODE: str = Field(default="standard", description="输出模式: standard/stats_only/low_freq")
+    REALTIME_LOW_FREQ_INTERVAL: int = Field(default=5, description="低频模式每N帧回一帧画面")
+    REALTIME_JPEG_QUALITY: int = Field(default=70, description="实时JPEG编码质量(降低可减少encode_ms)")
+    REALTIME_NEED_VIDEO: bool = Field(default=True, description="实时是否回传视频帧(false=stats_only极速模式)")
+    REALTIME_NEED_RECORD: bool = Field(default=True, description="实时是否本地录制视频(false=不缓存帧/不写盘/不转码)")
     
     # ==================== 回调配置 ====================
     CALLBACK_URL_BETA: str = Field(
