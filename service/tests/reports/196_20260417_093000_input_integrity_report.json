@@ -1,0 +1,172 @@
+{
+  "video_path": "/tmp/history_videos/196_20260417_093000_input.mp4",
+  "checked_at": "2026-04-17T10:40:25",
+  "file_size_mb": 4185.2,
+  "ffprobe": {
+    "returncode": 0,
+    "nb_frames": 0,
+    "duration_sec": 10800.373,
+    "avg_fps": 25.0,
+    "r_fps": 25.0,
+    "width": 1920,
+    "height": 1080
+  },
+  "opencv_meta": {
+    "opened": true,
+    "frame_count": 270009,
+    "fps": 25.0,
+    "width": 1920,
+    "height": 1080
+  },
+  "opencv_scan": {
+    "opened": true,
+    "actual_read_frames": 109741,
+    "read_failures": 16,
+    "failure_events": [
+      {
+        "frame_idx": 25502,
+        "pos_frames": 25502,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 28321,
+        "pos_frames": 28321,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 32473,
+        "pos_frames": 32473,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 39249,
+        "pos_frames": 39249,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 45501,
+        "pos_frames": 45501,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 51673,
+        "pos_frames": 51673,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 52921,
+        "pos_frames": 52921,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 71293,
+        "pos_frames": 71293,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 81487,
+        "pos_frames": 81487,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 93850,
+        "pos_frames": 93850,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 102743,
+        "pos_frames": 102743,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 109741,
+        "pos_frames": 109741,
+        "pos_msec": 0.0,
+        "consecutive_failure": 1
+      },
+      {
+        "frame_idx": 109741,
+        "pos_frames": 109741,
+        "pos_msec": 0.0,
+        "consecutive_failure": 5
+      }
+    ],
+    "elapsed_seconds": 382.44
+  },
+  "ffmpeg_decode_check": {
+    "returncode": 0,
+    "error_line_count": 161,
+    "sample_error_lines": [
+      "[h264 @ 0x58a5c2df37c0] error while decoding MB 100 67, bytestream 242",
+      "[h264 @ 0x58a5c2ce7380] error while decoding MB 106 57, bytestream -28",
+      "[h264 @ 0x58a5c2df37c0] cabac decode of qscale diff failed at 46 35",
+      "[h264 @ 0x58a5c2df37c0] error while decoding MB 46 35, bytestream 592",
+      "[h264 @ 0x58a5c2b91780] left block unavailable for requested intra mode",
+      "[h264 @ 0x58a5c2b91780] error while decoding MB 0 17, bytestream 798",
+      "[h264 @ 0x58a5c2b54d00] error while decoding MB 113 59, bytestream -7",
+      "[h264 @ 0x58a5c36c9680] error while decoding MB 86 66, bytestream -6",
+      "[h264 @ 0x58a5c2ba7e40] error while decoding MB 45 66, bytestream -5",
+      "[h264 @ 0x58a5c36c9680] cabac decode of qscale diff failed at 11 66",
+      "[h264 @ 0x58a5c36c9680] error while decoding MB 11 66, bytestream 478",
+      "[h264 @ 0x58a5c2ddf7c0] error while decoding MB 61 41, bytestream -9",
+      "[h264 @ 0x58a5c2cde940] error while decoding MB 79 67, bytestream -7",
+      "[h264 @ 0x58a5c2cca940] error while decoding MB 48 10, bytestream -5",
+      "[h264 @ 0x58a5c2b91780] error while decoding MB 43 5, bytestream -9",
+      "[h264 @ 0x58a5c2df37c0] error while decoding MB 43 28, bytestream -5",
+      "[NULL @ 0x58a5c2b4fbc0] SEI type 2 size 100 truncated at 57",
+      "[h264 @ 0x58a5c2ce7380] error while decoding MB 68 64, bytestream 345",
+      "[h264 @ 0x58a5c3798400] error while decoding MB 94 41, bytestream -5",
+      "[h264 @ 0x58a5c2b6d140] error while decoding MB 89 67, bytestream -12",
+      "[h264 @ 0x58a5c3867240] left block unavailable for requested intra mode",
+      "[h264 @ 0x58a5c3867240] error while decoding MB 0 9, bytestream 674",
+      "[h264 @ 0x58a5c3867240] error while decoding MB 113 66, bytestream -8",
+      "[h264 @ 0x58a5c2bbbe40] error while decoding MB 46 28, bytestream -20",
+      "[h264 @ 0x58a5c2cca940] error while decoding MB 48 10, bytestream -6",
+      "[h264 @ 0x58a5c3798400] decode_slice_header error",
+      "[h264 @ 0x58a5c3798400] no frame!",
+      "[h264 @ 0x58a5c36c9680] error while decoding MB 29 62, bytestream -2",
+      "[h264 @ 0x58a5c2bbbe40] error while decoding MB 8 26, bytestream -10",
+      "[h264 @ 0x58a5c2b6d140] cabac decode of qscale diff failed at 116 39",
+      "[h264 @ 0x58a5c2b6d140] error while decoding MB 116 39, bytestream 1079",
+      "[h264 @ 0x58a5c2ddf7c0] error while decoding MB 89 67, bytestream -5",
+      "[h264 @ 0x58a5c2ce7380] no frame!",
+      "[h264 @ 0x58a5c2b91780] error while decoding MB 97 38, bytestream -16",
+      "[h264 @ 0x58a5c2ce7380] error while decoding MB 52 56, bytestream -6",
+      "[h264 @ 0x58a5c2ce7380] left block unavailable for requested intra mode",
+      "[h264 @ 0x58a5c2ce7380] error while decoding MB 0 61, bytestream 804",
+      "[h264 @ 0x58a5c2bc2280] cabac decode of qscale diff failed at 112 5",
+      "[h264 @ 0x58a5c2bc2280] error while decoding MB 112 5, bytestream 942",
+      "[NULL @ 0x58a5c2b4fbc0] SEI type 72 size 14 truncated at 9",
+      "[NULL @ 0x58a5c2b4fbc0] non-existing PPS 2 referenced",
+      "[h264 @ 0x58a5c2ddf7c0] decode_slice_header error",
+      "[h264 @ 0x58a5c2ddf7c0] no frame!",
+      "[h264 @ 0x58a5c2bbbe40] cabac decode of qscale diff failed at 89 25",
+      "[h264 @ 0x58a5c2bbbe40] error while decoding MB 89 25, bytestream 1344",
+      "[h264 @ 0x58a5c2b6d140] error while decoding MB 50 41, bytestream -6",
+      "[h264 @ 0x58a5c2b7a840] error while decoding MB 17 57, bytestream -11",
+      "[h264 @ 0x58a5c2bc2280] left block unavailable for requested intra mode",
+      "[h264 @ 0x58a5c2bc2280] error while decoding MB 0 67, bytestream 248",
+      "[h264 @ 0x58a5c3798400] cabac decode of qscale diff failed at 103 66"
+    ]
+  },
+  "summary": {
+    "estimated_total_frames": 270009,
+    "estimate_source": "ffprobe_duration*fps",
+    "actual_read_frames": 109741,
+    "completion_ratio": 0.4064,
+    "read_failures": 16,
+    "ffmpeg_error_line_count": 161,
+    "integrity_status": "bad"
+  }
+}

@@ -91,6 +91,9 @@ class Settings(BaseSettings):
     HISTORY_OUTPUT_WIDTH: int = Field(default=1920, description="历史视频输出宽度(0=保持原始分辨率)")
     HISTORY_OUTPUT_HEIGHT: int = Field(default=1080, description="历史视频输出高度(0=保持原始分辨率)")
     HISTORY_INFERENCE_BATCH_SIZE: int = Field(default=4, description="历史任务批量推理批大小")
+    HISTORY_READ_RETRY_TIMES: int = Field(default=5, description="读帧连续失败重试次数,超过判定EOF")
+    HISTORY_EARLY_EOF_WARN_RATIO: float = Field(default=0.98, description="实际帧/预期帧低于此比例视为异常提前结束")
+    HISTORY_VIDEO_PROBE_TIMEOUT: int = Field(default=30, description="ffprobe探测超时(秒)")
 
     # ==================== 并发控制配置 ====================
     MAX_CONCURRENT_STREAMS: int = Field(default=1, description="最大并发视频流数量（共享测试机建议为1）")

@@ -10,6 +10,7 @@ import numpy as np
 import asyncio
 import subprocess
 import gc
+import json
 import threading
 import queue
 from pathlib import Path
@@ -68,6 +69,11 @@ class HistoryVideoService:
         self.abnormal_frame_interval = 2.0  # 异常帧保存间隔(秒)
         self.last_abnormal_frame_time: Optional[float] = None  # 上次保存异常帧的时间
         self.video_start_time: Optional[float] = None  # 视频处理开始时间
+        
+        # 视频元数据 & 读帧结果
+        self._video_meta: Optional[Dict[str, Any]] = None
+        self._early_eof_info: Optional[Dict[str, Any]] = None
+        self._reader_result: Optional[Dict[str, Any]] = None
         
         # 进度管理
         self.progress_mgr = get_progress_manager()
@@ -145,15 +151,22 @@ class HistoryVideoService:
                     message="输出视频生成失败"
                 )
             else:
+                early_eof = getattr(self, "_early_eof_info", None)
                 await self._send_callback(
                     count_actual=final_stats.net_count if final_stats else 0,
                     video_url=output_video_url or "",
-                    img_urls=img_urls
+                    img_urls=img_urls,
                 )
-                self.progress_mgr.complete_task(
-                    task_id=self.task_id,
-                    message="历史视频处理完成"
-                )
+                if early_eof:
+                    self.progress_mgr.complete_task(
+                        task_id=self.task_id,
+                        message=f"处理完成,视频完整性待确认(实际{early_eof['actual_read_frames']}/{early_eof['expected_total_frames']}帧)"
+                    )
+                else:
+                    self.progress_mgr.complete_task(
+                        task_id=self.task_id,
+                        message="历史视频处理完成"
+                    )
             
             # 7. 清理临时文件
             self._cleanup_temp_files()
@@ -177,6 +190,117 @@ class HistoryVideoService:
             emergency_guard = get_emergency_guard()
             emergency_guard.unregister_cleanup_callback(f"history_video_{self.task_id}")
     
+    @staticmethod
+    def _parse_fps_fraction(rate_str: str) -> float:
+        try:
+            num, den = rate_str.split("/")
+            return float(num) / float(den) if float(den) > 0 else 0.0
+        except (ValueError, ZeroDivisionError):
+            return 0.0
+
+    def _probe_video_metadata(self, video_path: str) -> Dict[str, Any]:
+        timeout = getattr(settings, "HISTORY_VIDEO_PROBE_TIMEOUT", 30)
+        meta: Dict[str, Any] = {
+            "duration_sec": 0.0,
+            "fps": 0.0,
+            "width": 0,
+            "height": 0,
+            "frame_count_estimate": 0,
+            "frame_count_source": "unknown",
+            "ffprobe_nb_frames": -1,
+            "ffprobe_duration": 0.0,
+            "ffprobe_avg_fps": 0.0,
+            "ffprobe_r_fps": 0.0,
+            "ffprobe_fps": 0.0,
+            "opencv_frame_count": 0,
+            "opencv_fps": 0.0,
+        }
+        try:
+            cmd = [
+                "ffprobe", "-v", "quiet", "-print_format", "json",
+                "-show_streams", "-select_streams", "v:0", str(video_path),
+            ]
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            if result.returncode == 0:
+                info = json.loads(result.stdout)
+                stream = info.get("streams", [{}])[0] if info.get("streams") else {}
+                nb_frames = int(stream.get("nb_frames", 0) or 0)
+                duration_str = stream.get("duration", "0")
+                duration = float(duration_str) if duration_str else 0.0
+                avg_fps = self._parse_fps_fraction(stream.get("avg_frame_rate", "0/1"))
+                r_fps = self._parse_fps_fraction(stream.get("r_frame_rate", "0/1"))
+                meta["ffprobe_nb_frames"] = nb_frames
+                meta["ffprobe_duration"] = duration
+                meta["ffprobe_avg_fps"] = avg_fps
+                meta["ffprobe_r_fps"] = r_fps
+                meta["ffprobe_fps"] = avg_fps if avg_fps > 0 else r_fps
+                meta["width"] = int(stream.get("width", 0) or 0)
+                meta["height"] = int(stream.get("height", 0) or 0)
+            else:
+                stderr_brief = (result.stderr or "")[:200]
+                logger.warning(
+                    f"ffprobe返回非零: returncode={result.returncode}, "
+                    f"path={video_path}, stderr={stderr_brief}"
+                )
+        except Exception as e:
+            logger.warning(f"ffprobe探测失败(降级到opencv): {e}")
+
+        try:
+            cap = cv2.VideoCapture(str(video_path))
+            if cap.isOpened():
+                meta["opencv_frame_count"] = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+                meta["opencv_fps"] = cap.get(cv2.CAP_PROP_FPS) or 0.0
+                if meta["width"] == 0:
+                    meta["width"] = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+                if meta["height"] == 0:
+                    meta["height"] = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+                cap.release()
+        except Exception as e:
+            logger.warning(f"opencv探测失败: {e}")
+
+        if meta["ffprobe_nb_frames"] > 0:
+            meta["frame_count_estimate"] = meta["ffprobe_nb_frames"]
+            meta["frame_count_source"] = "ffprobe_nb_frames"
+        elif meta["ffprobe_duration"] > 0 and meta["ffprobe_fps"] > 0:
+            meta["frame_count_estimate"] = int(meta["ffprobe_duration"] * meta["ffprobe_fps"])
+            meta["frame_count_source"] = "ffprobe_duration*fps"
+        elif meta["opencv_frame_count"] > 0:
+            meta["frame_count_estimate"] = meta["opencv_frame_count"]
+            meta["frame_count_source"] = "opencv_fallback"
+        else:
+            meta["frame_count_estimate"] = 0
+            meta["frame_count_source"] = "unknown"
+
+        if meta["ffprobe_fps"] > 0:
+            meta["fps"] = meta["ffprobe_fps"]
+        elif meta["opencv_fps"] > 0:
+            meta["fps"] = meta["opencv_fps"]
+        else:
+            meta["fps"] = 10.0
+
+        meta["duration_sec"] = meta["ffprobe_duration"] if meta["ffprobe_duration"] > 0 else (
+            meta["frame_count_estimate"] / meta["fps"] if meta["fps"] > 0 else 0.0
+        )
+
+        if meta["opencv_frame_count"] > 0 and meta["frame_count_estimate"] > 0:
+            ratio = meta["opencv_frame_count"] / meta["frame_count_estimate"]
+            if ratio < 0.8 or ratio > 1.2:
+                logger.warning(
+                    f"帧数差异显著: opencv={meta['opencv_frame_count']}, "
+                    f"estimate={meta['frame_count_estimate']}(source={meta['frame_count_source']}), "
+                    f"ratio={ratio:.2f}"
+                )
+
+        logger.info(
+            f"[视频元数据探测] path={video_path}, "
+            f"frame_count={meta['frame_count_estimate']}(source={meta['frame_count_source']}), "
+            f"opencv_count={meta['opencv_frame_count']}, ffprobe_nb={meta['ffprobe_nb_frames']}, "
+            f"avg_fps={meta['ffprobe_avg_fps']:.2f}, r_fps={meta['ffprobe_r_fps']:.2f}, "
+            f"opencv_fps={meta['opencv_fps']:.2f}, final_fps={meta['fps']:.2f}, "
+            f"duration={meta['duration_sec']:.2f}s, resolution={meta['width']}x{meta['height']}"
+        )
+        return meta
+
     async def _download_video(self) -> Optional[Path]:
         """
         下载视频文件
@@ -211,22 +335,9 @@ class HistoryVideoService:
                     
                     logger.info(f"视频下载成功: path={self.temp_video_path}, size={file_size/1024/1024:.2f}MB")
                     
-                    # 立即验证下载的视频文件
-                    cap = cv2.VideoCapture(str(self.temp_video_path))
-                    if cap.isOpened():
-                        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-                        fps = cap.get(cv2.CAP_PROP_FPS)
-                        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-                        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-                        duration = total_frames / fps if fps > 0 else 0
-                        cap.release()
-                        
-                        logger.info(f"📹 下载视频验证: 帧数={total_frames}, FPS={fps}, 分辨率={width}x{height}, 时长={duration:.2f}秒")
-                        
-                        if total_frames == 0:
-                            logger.error("⚠️ 下载的视频帧数为0,可能文件损坏!")
-                    else:
-                        logger.error("⚠️ 下载的视频无法打开,可能文件损坏!")
+                    self._video_meta = self._probe_video_metadata(str(self.temp_video_path))
+                    if self._video_meta["frame_count_estimate"] == 0:
+                        logger.error("下载的视频帧数为0,可能文件损坏!")
                     
                     return self.temp_video_path
         
@@ -242,25 +353,86 @@ class HistoryVideoService:
         batch_size: int = 1,
     ):
         """线程A: 批量读帧+预处理, 队列满时阻塞, 不丢帧"""
+        vm = getattr(self, "_video_meta", None) or {}
+        fc_source = vm.get("frame_count_source", "unknown")
+        opencv_count = vm.get("opencv_frame_count", 0)
+        ffprobe_nb = vm.get("ffprobe_nb_frames", -1)
+
         cap = cv2.VideoCapture(video_path)
         frame_idx = 0
+        consecutive_failures = 0
+        max_retries = getattr(settings, "HISTORY_READ_RETRY_TIMES", 5)
+        eof_ratio = getattr(settings, "HISTORY_EARLY_EOF_WARN_RATIO", 0.98)
+        total_read_failures = 0
+        is_early_eof = False
         try:
             while not self.is_emergency_stopped:
                 batch_items = []
                 for _ in range(batch_size):
                     ret, frame = cap.read()
                     if not ret:
-                        break
+                        consecutive_failures += 1
+                        total_read_failures += 1
+                        if consecutive_failures == 1:
+                            pos_frames = int(cap.get(cv2.CAP_PROP_POS_FRAMES))
+                            pos_msec = cap.get(cv2.CAP_PROP_POS_MSEC)
+                            logger.warning(
+                                f"读帧失败(首次): frame_idx={frame_idx}, pos_frames={pos_frames}, "
+                                f"pos_msec={pos_msec:.0f}ms, max_retries={max_retries}"
+                            )
+                        if consecutive_failures >= max_retries:
+                            break
+                        time.sleep(0.01)
+                        continue
+                    consecutive_failures = 0
                     frame_idx += 1
                     batch_items.append((frame_idx, frame))
 
+                if consecutive_failures >= max_retries:
+                    if batch_items:
+                        batch_frames = [frame for _, frame in batch_items]
+                        batch_tensor, metas, pre_profile_sum = self.detection_engine.yolo_detector.preprocess_batch(
+                            batch_frames, use_1280=True,
+                        )
+                        read_queue.put({
+                            "items": batch_items,
+                            "batch_tensor": batch_tensor,
+                            "metas": metas,
+                            "pre_profile_sum": pre_profile_sum,
+                        })
+                        logger.info(f"EOF前残余帧已入队: {len(batch_items)}帧")
+                    ratio = frame_idx / total_frames if total_frames > 0 else 0
+                    pos_frames = int(cap.get(cv2.CAP_PROP_POS_FRAMES))
+                    pos_msec = cap.get(cv2.CAP_PROP_POS_MSEC)
+                    if ratio >= eof_ratio:
+                        logger.info(
+                            f"读帧线程正常结束: {frame_idx}/{total_frames}帧 "
+                            f"({ratio*100:.1f}%), read_failures={total_read_failures}"
+                        )
+                    else:
+                        is_early_eof = True
+                        logger.error(
+                            f"[异常提前结束] task_id={self.task_id}, video={video_path}, "
+                            f"expected={total_frames}(source={fc_source}), actual={frame_idx}, "
+                            f"ratio={ratio:.4f}, opencv_count={opencv_count}, ffprobe_nb={ffprobe_nb}, "
+                            f"pos_frames={pos_frames}, pos_msec={pos_msec:.0f}ms, "
+                            f"read_failures={total_read_failures}, batch_size={batch_size}"
+                        )
+                    break
+
                 if not batch_items:
-                    logger.info(
-                        f"读帧线程结束: 已读取{frame_idx}/{total_frames}帧 "
-                        f"({frame_idx*100/total_frames:.1f}%)"
-                    )
-                    if frame_idx < total_frames * 0.9:
-                        logger.warning(f"视频提前结束! 预期{total_frames}帧,实际{frame_idx}帧")
+                    ratio = frame_idx / total_frames if total_frames > 0 else 0
+                    if ratio >= eof_ratio:
+                        logger.info(
+                            f"读帧线程正常结束: {frame_idx}/{total_frames}帧 ({ratio*100:.1f}%)"
+                        )
+                    else:
+                        is_early_eof = True
+                        logger.error(
+                            f"[异常提前结束] task_id={self.task_id}, video={video_path}, "
+                            f"expected={total_frames}(source={fc_source}), actual={frame_idx}, "
+                            f"ratio={ratio:.4f}, opencv_count={opencv_count}, ffprobe_nb={ffprobe_nb}"
+                        )
                     break
 
                 batch_frames = [frame for _, frame in batch_items]
@@ -274,6 +446,12 @@ class HistoryVideoService:
                     "pre_profile_sum": pre_profile_sum,
                 })
         finally:
+            self._reader_result = {
+                "actual_read_frames": frame_idx,
+                "expected_total_frames": total_frames,
+                "is_early_eof": is_early_eof,
+                "total_read_failures": total_read_failures,
+            }
             read_queue.put(None)
             cap.release()
 
@@ -321,19 +499,31 @@ class HistoryVideoService:
             mode_label = "标准模式" if self.need_video else "accurate_count_only极速模式"
             logger.info(f"开始处理视频文件({mode_label}): path={video_path}")
             
+            if not hasattr(self, "_video_meta") or self._video_meta is None:
+                self._video_meta = self._probe_video_metadata(str(video_path))
+            vm = self._video_meta
+
             cap_probe = cv2.VideoCapture(str(video_path))
             if not cap_probe.isOpened():
                 logger.error("无法打开视频文件")
                 return None
-            
-            total_frames = int(cap_probe.get(cv2.CAP_PROP_FRAME_COUNT))
-            fps = cap_probe.get(cv2.CAP_PROP_FPS) or 10.0
-            width = int(cap_probe.get(cv2.CAP_PROP_FRAME_WIDTH))
-            height = int(cap_probe.get(cv2.CAP_PROP_FRAME_HEIGHT))
             cap_probe.release()
-            
-            logger.info(f"视频信息: 总帧数={total_frames}, FPS={fps}, 分辨率={width}x{height}")
-            
+
+            total_frames = vm["frame_count_estimate"]
+            fps = vm["fps"] if vm["fps"] > 0 else 10.0
+            width = vm["width"]
+            height = vm["height"]
+            if total_frames <= 0:
+                cap_fallback = cv2.VideoCapture(str(video_path))
+                total_frames = int(cap_fallback.get(cv2.CAP_PROP_FRAME_COUNT))
+                cap_fallback.release()
+                logger.warning(f"探测帧数为0, 降级使用opencv: {total_frames}")
+
+            logger.info(
+                f"视频信息: expected_total={total_frames}(source={vm['frame_count_source']}), "
+                f"FPS={fps}, 分辨率={width}x{height}"
+            )
+
             task = self.progress_mgr.get_progress(self.task_id)
             if task:
                 task.total_frames = total_frames
@@ -518,11 +708,50 @@ class HistoryVideoService:
                 writer.join(timeout=120)
             reader.join(timeout=10)
             
+            reader_result = getattr(self, "_reader_result", None) or {}
+            actual_read = reader_result.get("actual_read_frames", last_frame_idx)
+            is_early_eof = reader_result.get("is_early_eof", False)
+            read_failures = reader_result.get("total_read_failures", 0)
+
             total_elapsed = time.time() - process_start_time
+            completion_ratio = actual_read / total_frames if total_frames > 0 else 0
+
+            if is_early_eof:
+                self._early_eof_info = {
+                    "expected_total_frames": total_frames,
+                    "actual_read_frames": actual_read,
+                    "processed_frames": processed_count,
+                    "completion_ratio": round(completion_ratio, 4),
+                    "total_read_failures": read_failures,
+                    "fps": fps,
+                    "duration_sec": total_frames / fps if fps > 0 else 0,
+                }
+                vm = getattr(self, "_video_meta", None) or {}
+                logger.warning(
+                    f"[视频完整性告警] task_id={self.task_id}, "
+                    f"expected={total_frames}(source={vm.get('frame_count_source','unknown')}), "
+                    f"actual_read={actual_read}, processed={processed_count}, "
+                    f"ratio={completion_ratio:.4f}, read_failures={read_failures}, "
+                    f"opencv_count={vm.get('opencv_frame_count',0)}, "
+                    f"ffprobe_nb={vm.get('ffprobe_nb_frames',-1)}"
+                )
+                self.progress_mgr.update_progress(
+                    task_id=self.task_id,
+                    stage=TaskStage.ALGORITHM_PROCESSING,
+                    stage_progress=round(completion_ratio * 100, 2),
+                    overall_progress=round(50.0 + completion_ratio * 50, 2),
+                    processed_frames=processed_count,
+                    message=f"处理完成(源视频提前结束: {actual_read}/{total_frames}帧)"
+                )
+            else:
+                self._early_eof_info = None
+
             logger.info(
-                f"视频处理完成({mode_label}): 总帧数={last_frame_idx}, 实际处理={processed_count}, "
+                f"视频处理完成({mode_label}): expected={total_frames}, actual_read={actual_read}, "
+                f"processed={processed_count}, ratio={completion_ratio:.4f}, "
                 f"最终计数={final_stats.forward_count if final_stats else 0}, "
-                f"总耗时={total_elapsed:.1f}s, 平均FPS={processed_count/total_elapsed:.1f}"
+                f"总耗时={total_elapsed:.1f}s, 平均FPS={processed_count/total_elapsed:.1f}, "
+                f"read_failures={read_failures}"
             )
             
             if self.need_video and temp_path and output_path:
@@ -681,19 +910,9 @@ class HistoryVideoService:
         count_actual: int,
         video_url: str,
         img_urls: Optional[List[str]] = None,
-        error_message: Optional[str] = None
+        error_message: Optional[str] = None,
     ):
-        """
-        发送任务完成回调
-        
-        Args:
-            count_actual: 实际点数
-            video_url: 视频URL
-            img_urls: 异常图片URL列表
-            error_message: 错误消息（如果有）
-        """
         try:
-            # 选择回调URL
             callback_url = (
                 settings.CALLBACK_URL_ONLINE 
                 if settings.CALLBACK_ENV == "online" 
