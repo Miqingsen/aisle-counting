@@ -319,7 +319,7 @@ def prepare_preprocessed_batch(service, frames: list[np.ndarray]):
     if crop_resize_ms > 0:
         pre_profile_sum = dict(pre_profile_sum or {})
         pre_profile_sum["crop_resize_ms"] = crop_resize_ms
-    return batch_tensor, metas, pre_profile_sum, True
+    return prepared_frames, batch_tensor, metas, pre_profile_sum, True
 
 
 def center_crop_to_size(frame: np.ndarray, width: int, height: int) -> tuple[np.ndarray, dict[str, Any]]:
@@ -578,14 +578,14 @@ async def pre_worker(
         t0 = time.perf_counter()
         loop = asyncio.get_running_loop()
         if pre_executor is not None:
-            batch_tensor, metas, pre_profile_sum, use_1280 = await loop.run_in_executor(
+            prepared_frames, batch_tensor, metas, pre_profile_sum, use_1280 = await loop.run_in_executor(
                 pre_executor,
                 prepare_preprocessed_batch,
                 service,
                 frames,
             )
         else:
-            batch_tensor, metas, pre_profile_sum, use_1280 = await asyncio.to_thread(
+            prepared_frames, batch_tensor, metas, pre_profile_sum, use_1280 = await asyncio.to_thread(
                 prepare_preprocessed_batch,
                 service,
                 frames,
@@ -604,7 +604,7 @@ async def pre_worker(
         await pre_q.put(
             {
                 "records": batch_records,
-                "frames": frames,
+                "frames": prepared_frames,
                 "batch_tensor": batch_tensor,
                 "metas": metas,
                 "pre_profile_sum": pre_profile_sum,
@@ -1154,29 +1154,44 @@ async def final_worker(
                             "record_render_pending": counters.get("record_render_pending", 0),
                         }
                     )
+                fps_parts = [
+                    f"final_fps={delta / window:.1f}",
+                    f"decode_fps={decode_delta / window if decode_delta > 0 else 0.0:.1f}",
+                    f"pre_fps={pre_delta / window if pre_delta > 0 else 0.0:.1f}",
+                    f"infer_fps={infer_delta / window if infer_delta > 0 else 0.0:.1f}",
+                ]
+                decode_crop_ms = recent.get("decode_crop_resize", 0.0)
+                decode_total_ms = recent.get("decode", 0.0) + decode_crop_ms
+                ms_parts = [
+                    f"decode_ms={recent.get('decode', 0.0):.1f}",
+                    f"decode_total_ms={decode_total_ms:.1f}",
+                    f"read_ms={recent.get('decode_read', 0.0):.1f}",
+                    f"convert_ms={recent.get('decode_convert', 0.0):.1f}",
+                    f"pre_ms={recent.get('pre_total', 0.0):.1f}",
+                    f"record_render_ms={recent.get('record_render', 0.0):.1f}",
+                    f"record_write_ms={recent.get('record_ffmpeg_write', 0.0):.1f}",
+                ]
+                if recent.get("pre_crop_ms", 0.0) > 0:
+                    ms_parts.append(f"pre_crop_ms={recent.get('pre_crop_ms', 0.0):.1f}")
+                if decode_crop_ms > 0:
+                    ms_parts.append(f"decode_crop_ms={decode_crop_ms:.1f}")
+                if recent.get("jpeg_encode", 0.0) > 0:
+                    ms_parts.append(f"jpeg_ms={recent.get('jpeg_encode', 0.0):.1f}")
+                queue_parts = [
+                    f"decode_q={decode_q.qsize()}/{cfg.decode_queue_size}",
+                    f"pre_q={pre_q.qsize()}/{cfg.pre_queue_size}",
+                    f"result_q={result_q.qsize()}/{cfg.result_queue_size}",
+                    f"record_q={record_q.qsize() if record_q is not None else 0}/{cfg.record_queue_size if record_q is not None else 0}",
+                ]
                 logger.info(
                     f"[OptimizedPipeline] mode={cfg.mode} processed={counters.get('processed', 0)} "
-                    f"finalized={counters.get('finalized', 0)} fps={delta / window:.1f} "
-                    f"infer_fps={(infer_delta / window if infer_delta > 0 else 0.0):.1f} "
-                    f"decode_ms={recent.get('decode', 0.0):.1f} "
-                    f"decode_read_ms={recent.get('decode_read', 0.0):.1f} "
-                    f"decode_convert_ms={recent.get('decode_convert', 0.0):.1f} "
-                    f"decode_put_ms={recent.get('decode_put', 0.0):.1f} "
-                    f"decode_total_ms={recent.get('decode_total', 0.0):.1f} "
-                    f"decode_fps={(decode_delta / window if decode_delta > 0 else 0.0):.1f} "
-                    f"pre_ms={recent.get('pre_total', 0.0):.1f} "
-                    f"pre_crop_ms={recent.get('pre_crop_ms', 0.0):.1f} "
-                    f"pre_fps={(pre_delta / window if pre_delta > 0 else 0.0):.1f} "
+                    f"finalized={counters.get('finalized', 0)} "
+                    f"{' '.join(fps_parts)} "
+                    f"{' '.join(ms_parts)} "
                     f"dispatch_batch_avg={dispatch_batch_avg:.2f} "
-                    f"decode_q={decode_q.qsize()}/{cfg.decode_queue_size} "
-                    f"pre_q={pre_q.qsize()}/{cfg.pre_queue_size} "
-                    f"result_q={result_q.qsize()}/{cfg.result_queue_size} "
-                    f"record_q={record_q.qsize() if record_q is not None else 0}/{cfg.record_queue_size if record_q is not None else 0} "
-                    f"record_render_workers={counters.get('record_render_workers', 0)} "
-                    f"record_render_pending={counters.get('record_render_pending', 0)} "
-                    f"record_buffer_ms={recent.get('record_buffer', 0.0):.1f} "
-                    f"record_render_ms={recent.get('record_render', 0.0):.1f} "
-                    f"record_write_ms={recent.get('record_ffmpeg_write', 0.0):.1f}"
+                    f"{' '.join(queue_parts)} "
+                    f"record_workers={counters.get('record_render_workers', 0)} "
+                    f"record_pending={counters.get('record_render_pending', 0)}"
                 )
     finally:
         if record_q is not None:
@@ -1528,16 +1543,6 @@ async def pyav_history_video_producer(
                 timers.add("decode_read", per_read_ms)
                 timers.add("decode_convert", per_convert_ms)
                 timers.add("decode", per_decode_ms)
-                if frame.shape[1] != cfg.decode_width or frame.shape[0] != cfg.decode_height:
-                    t0 = time.perf_counter()
-                    frame, _ = await loop.run_in_executor(
-                        decode_executor,
-                        center_crop_to_size,
-                        frame,
-                        cfg.decode_width,
-                        cfg.decode_height,
-                    )
-                    timers.add("decode_crop_resize", (time.perf_counter() - t0) * 1000.0)
 
                 seq += 1
                 counters["input"] = seq

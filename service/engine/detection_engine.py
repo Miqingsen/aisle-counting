@@ -102,26 +102,8 @@ class DetectionEngine:
             # 初始化检测器
             detector_cfg = self.cfg.get("detector", {})
             
-            # 处理模型路径 - 相对于CODE_DIR
-            model_path_640_rel = detector_cfg["model_path_640"]
-            model_path_1280_rel = detector_cfg["model_path_1280"]
-            
-            # 如果是相对路径，从CODE_DIR解析
-            if not Path(model_path_640_rel).is_absolute():
-                model_path_640 = str((settings.CODE_DIR / model_path_640_rel).resolve())
-            else:
-                model_path_640 = model_path_640_rel
-            
-            if not Path(model_path_1280_rel).is_absolute():
-                model_path_1280 = str((settings.CODE_DIR / model_path_1280_rel).resolve())
-            else:
-                model_path_1280 = model_path_1280_rel
-            
             classes_path = str(settings.CODE_DIR / "classes.txt")
             conf_thr = detector_cfg.get("conf_thr", 0.6)
-            
-            logger.info(f"模型路径640: {model_path_640}")
-            logger.info(f"模型路径1280: {model_path_1280}")
             logger.info(f"类别文件: {classes_path}")
             
             if settings.USE_CROP_ONNX_DETECTOR:
@@ -132,11 +114,11 @@ class DetectionEngine:
 
                 crop_640 = settings.CROP_MODEL_PATH_640
                 crop_1280 = settings.CROP_MODEL_PATH_1280
-                force_model_size = int(self.config.get("force_model_size", 0) or 0)
-                if force_model_size == 1280:
-                    logger.info(f"使用中心裁剪检测器: active_model=1280, model_path={crop_1280}")
-                elif force_model_size == 640:
+                force_model_size = int(self.config.get("force_model_size", 1280) or 1280)
+                if force_model_size == 640:
                     logger.info(f"使用中心裁剪检测器: active_model=640, model_path={crop_640}")
+                elif force_model_size == 1280:
+                    logger.info(f"使用中心裁剪检测器: active_model=1280, model_path={crop_1280}")
                 else:
                     logger.info(
                         f"使用中心裁剪检测器: active_model=dynamic, "
@@ -152,6 +134,23 @@ class DetectionEngine:
                 )
                 logger.info("CropDetector初始化成功")
             else:
+                # 处理模型路径 - 相对于CODE_DIR
+                model_path_640_rel = detector_cfg["model_path_640"]
+                model_path_1280_rel = detector_cfg["model_path_1280"]
+
+                # 如果是相对路径，从CODE_DIR解析
+                if not Path(model_path_640_rel).is_absolute():
+                    model_path_640 = str((settings.CODE_DIR / model_path_640_rel).resolve())
+                else:
+                    model_path_640 = model_path_640_rel
+
+                if not Path(model_path_1280_rel).is_absolute():
+                    model_path_1280 = str((settings.CODE_DIR / model_path_1280_rel).resolve())
+                else:
+                    model_path_1280 = model_path_1280_rel
+
+                logger.info(f"模型路径640: {model_path_640}")
+                logger.info(f"模型路径1280: {model_path_1280}")
                 self.yolo_detector = YOLOONNXDetector(
                     model_path_640=model_path_640,
                     model_path_1280=model_path_1280,

@@ -52,19 +52,11 @@ class YoloOnnxCropDetector:
             self.shape_1280 = self.sess_1280.get_inputs()[0].shape
             self.INPUT_SIZE_1280 = self.shape_1280[2] if isinstance(self.shape_1280[2], int) else 1280
 
-        for tag, sess in [("640", self.sess_640), ("1280", self.sess_1280)]:
-            if sess is None:
-                continue
-            prov = sess.get_providers()[0]
-            print(f"[CropDetector {tag}] Provider: {prov}")
-            if "CPU" in prov:
-                print(f"  WARNING: {tag} model running on CPU - expect slow performance")
-
         self.class_names = self._load_classes(class_path) if class_path else None
         self.pig_id = self.class_names.index("pig")
 
         self.state_counter_1280 = 0
-        self.selected_sess = self.sess_1280 if self.force_model_size == 1280 else self.sess_640
+        self.selected_sess = self.sess_1280 if self.sess_1280 is not None else self.sess_640
         self.img_area = None
         self.last_profile: dict = {}
 
@@ -93,7 +85,7 @@ class YoloOnnxCropDetector:
         )
 
     def update_selected_sess(self, tracked_list):
-        if self.force_model_size:
+        if self.force_model_size or self.sess_640 is None or self.sess_1280 is None:
             return
         min_1280_frames = 25
         is_crowded = self.estimate_crowded(tracked_list)
@@ -148,7 +140,10 @@ class YoloOnnxCropDetector:
 
     def _preprocess(self, cropped: np.ndarray, model_input_size: int):
         t0 = time.perf_counter()
-        img = cv2.resize(cropped, (model_input_size, model_input_size), interpolation=cv2.INTER_LINEAR)
+        if cropped.shape[0] == model_input_size and cropped.shape[1] == model_input_size:
+            img = cropped
+        else:
+            img = cv2.resize(cropped, (model_input_size, model_input_size), interpolation=cv2.INTER_LINEAR)
         t1 = time.perf_counter()
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         t2 = time.perf_counter()
@@ -170,7 +165,10 @@ class YoloOnnxCropDetector:
 
     def _preprocess_no_blob(self, cropped: np.ndarray, model_input_size: int):
         t0 = time.perf_counter()
-        img = cv2.resize(cropped, (model_input_size, model_input_size), interpolation=cv2.INTER_LINEAR)
+        if cropped.shape[0] == model_input_size and cropped.shape[1] == model_input_size:
+            img = cropped
+        else:
+            img = cv2.resize(cropped, (model_input_size, model_input_size), interpolation=cv2.INTER_LINEAR)
         t1 = time.perf_counter()
         img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         t2 = time.perf_counter()
@@ -190,9 +188,15 @@ class YoloOnnxCropDetector:
 
     def preprocess(self, frame: np.ndarray, use_1280=None):
         _, _, _, _, model_input_size, _ = self._get_session_bundle(use_1280)
-        t_crop_start = time.perf_counter()
-        cropped, x_off, y_off, crop_side = self._center_crop(frame)
-        t_crop_end = time.perf_counter()
+        h, w = frame.shape[:2]
+        if h == model_input_size and w == model_input_size:
+            t_crop_start = time.perf_counter()
+            cropped, x_off, y_off, crop_side = frame, 0, 0, model_input_size
+            t_crop_end = time.perf_counter()
+        else:
+            t_crop_start = time.perf_counter()
+            cropped, x_off, y_off, crop_side = self._center_crop(frame)
+            t_crop_end = time.perf_counter()
         img, preprocess_profile = self._preprocess(cropped, model_input_size)
         preprocess_profile["crop_ms"] = (t_crop_end - t_crop_start) * 1000
         return img, (frame.shape[:2], x_off, y_off, crop_side, model_input_size), preprocess_profile
@@ -206,9 +210,15 @@ class YoloOnnxCropDetector:
         }
         _, _, _, _, model_input_size, _ = self._get_session_bundle(use_1280)
         for frame in frames:
-            t_crop_start = time.perf_counter()
-            cropped, x_off, y_off, crop_side = self._center_crop(frame)
-            t_crop_end = time.perf_counter()
+            h, w = frame.shape[:2]
+            if h == model_input_size and w == model_input_size:
+                t_crop_start = time.perf_counter()
+                cropped, x_off, y_off, crop_side = frame, 0, 0, model_input_size
+                t_crop_end = time.perf_counter()
+            else:
+                t_crop_start = time.perf_counter()
+                cropped, x_off, y_off, crop_side = self._center_crop(frame)
+                t_crop_end = time.perf_counter()
             img, profile = self._preprocess_no_blob(cropped, model_input_size)
             preprocessed.append(img)
             metas.append((frame.shape[:2], x_off, y_off, crop_side, model_input_size))
