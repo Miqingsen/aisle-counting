@@ -93,7 +93,7 @@ class Settings(BaseSettings):
 
     # ==================== 异步流水线配置 ====================
     HISTORY_READER_BACKEND: str = Field(default="pyav", description="历史视频reader: pyav/opencv/ffmpeg/opencv_fused")
-    HISTORY_DECODE_WORKERS: int = Field(default=16, description="历史任务解码线程数(pyav/ffmpeg)")
+    HISTORY_DECODE_WORKERS: int = Field(default=8, description="历史任务解码线程数(pyav/ffmpeg)")
     HISTORY_DECODE_BATCH_SIZE: int = Field(default=1, description="历史任务单次解码/读帧批大小")
     HISTORY_DECODE_QUEUE_MAXSIZE: int = Field(default=32, description="历史任务读帧/解码缓冲队列大小")
     HISTORY_PREPROCESS_QUEUE_MAXSIZE: int = Field(default=32, description="历史任务预处理缓冲队列大小")
