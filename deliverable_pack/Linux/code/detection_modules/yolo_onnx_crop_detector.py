@@ -16,26 +16,45 @@ class YoloOnnxCropDetector:
         conf_thr: float = 0.25,
         providers=None,
         class_path: str = None,
+        force_model_size: int = 0,
     ):
         self.model_path_640 = model_path_640
         self.model_path_1280 = model_path_1280
         self.conf_thr_for_target = conf_thr
         self.conf_thr_for_others = 0.20
         self.providers = providers or ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        self.force_model_size = int(force_model_size or 0)
+        if self.force_model_size not in (0, 640, 1280):
+            raise ValueError(f"Unsupported force_model_size: {self.force_model_size}")
 
-        self.sess_640 = ort.InferenceSession(model_path_640, providers=self.providers)
-        self.input_name_640 = self.sess_640.get_inputs()[0].name
-        self.output_name_640 = self.sess_640.get_outputs()[0].name
-        self.shape_640 = self.sess_640.get_inputs()[0].shape
-        self.INPUT_SIZE_640 = self.shape_640[2] if isinstance(self.shape_640[2], int) else 640
+        self.sess_640 = None
+        self.input_name_640 = None
+        self.output_name_640 = None
+        self.shape_640 = None
+        self.INPUT_SIZE_640 = 640
+        self.sess_1280 = None
+        self.input_name_1280 = None
+        self.output_name_1280 = None
+        self.shape_1280 = None
+        self.INPUT_SIZE_1280 = 1280
 
-        self.sess_1280 = ort.InferenceSession(model_path_1280, providers=self.providers)
-        self.input_name_1280 = self.sess_1280.get_inputs()[0].name
-        self.output_name_1280 = self.sess_1280.get_outputs()[0].name
-        self.shape_1280 = self.sess_1280.get_inputs()[0].shape
-        self.INPUT_SIZE_1280 = self.shape_1280[2] if isinstance(self.shape_1280[2], int) else 1280
+        if self.force_model_size in (0, 640):
+            self.sess_640 = ort.InferenceSession(model_path_640, providers=self.providers)
+            self.input_name_640 = self.sess_640.get_inputs()[0].name
+            self.output_name_640 = self.sess_640.get_outputs()[0].name
+            self.shape_640 = self.sess_640.get_inputs()[0].shape
+            self.INPUT_SIZE_640 = self.shape_640[2] if isinstance(self.shape_640[2], int) else 640
+
+        if self.force_model_size in (0, 1280):
+            self.sess_1280 = ort.InferenceSession(model_path_1280, providers=self.providers)
+            self.input_name_1280 = self.sess_1280.get_inputs()[0].name
+            self.output_name_1280 = self.sess_1280.get_outputs()[0].name
+            self.shape_1280 = self.sess_1280.get_inputs()[0].shape
+            self.INPUT_SIZE_1280 = self.shape_1280[2] if isinstance(self.shape_1280[2], int) else 1280
 
         for tag, sess in [("640", self.sess_640), ("1280", self.sess_1280)]:
+            if sess is None:
+                continue
             prov = sess.get_providers()[0]
             print(f"[CropDetector {tag}] Provider: {prov}")
             if "CPU" in prov:
@@ -45,7 +64,7 @@ class YoloOnnxCropDetector:
         self.pig_id = self.class_names.index("pig")
 
         self.state_counter_1280 = 0
-        self.selected_sess = self.sess_640
+        self.selected_sess = self.sess_1280 if self.force_model_size == 1280 else self.sess_640
         self.img_area = None
         self.last_profile: dict = {}
 
@@ -74,6 +93,8 @@ class YoloOnnxCropDetector:
         )
 
     def update_selected_sess(self, tracked_list):
+        if self.force_model_size:
+            return
         min_1280_frames = 25
         is_crowded = self.estimate_crowded(tracked_list)
         using_1280 = self.is_using_1280()
@@ -91,8 +112,14 @@ class YoloOnnxCropDetector:
     def _get_session_bundle(self, use_1280=None):
         if use_1280 is None:
             use_1280 = self.is_using_1280()
+        if self.force_model_size:
+            use_1280 = self.force_model_size == 1280
         if use_1280:
+            if self.sess_1280 is None:
+                raise RuntimeError("1280 model was not loaded")
             return self.sess_1280, self.input_name_1280, self.output_name_1280, self.shape_1280, self.INPUT_SIZE_1280, True
+        if self.sess_640 is None:
+            raise RuntimeError("640 model was not loaded")
         return self.sess_640, self.input_name_640, self.output_name_640, self.shape_640, self.INPUT_SIZE_640, False
 
     @staticmethod

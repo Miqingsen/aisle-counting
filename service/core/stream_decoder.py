@@ -162,6 +162,7 @@ class StreamDecoder:
             frame = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
             return frame
         except Exception as e:
+            logger.debug(f"图像解码异常: {e}")
             return None
     
     def _decode_h264_stream(self, data: bytes) -> Optional[np.ndarray]:
@@ -221,8 +222,8 @@ class StreamDecoder:
                 # 删除临时文件
                 try:
                     os.unlink(tmp_path)
-                except:
-                    pass
+                except OSError as exc:
+                    logger.debug(f"删除临时H.264文件失败: path={tmp_path}, error={exc}")
         
         except Exception as e:
             logger.error(f"H.264解码异常: {e}")
@@ -318,8 +319,8 @@ class H264StreamDecoder:
             finally:
                 try:
                     os.unlink(tmp_path)
-                except:
-                    pass
+                except OSError as exc:
+                    logger.debug(f"删除临时缓冲文件失败: path={tmp_path}, error={exc}")
         
         except Exception as e:
             logger.debug(f"缓冲区解码失败: {e}")

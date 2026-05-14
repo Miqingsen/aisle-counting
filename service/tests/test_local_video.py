@@ -7,8 +7,13 @@
 
 import sys
 from pathlib import Path
-project_root = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(project_root))
+project_root = Path(__file__).resolve().parents[2]
+code_dir = project_root / "deliverable_pack" / "Linux" / "code"
+detection_modules_dir = code_dir / "detection_modules"
+for path in (project_root, code_dir, detection_modules_dir):
+    path_text = str(path)
+    if path_text not in sys.path:
+        sys.path.insert(0, path_text)
 
 import cv2
 import asyncio
@@ -56,10 +61,7 @@ async def test_local_video():
     print(f"  - 文件大小: {Path(video_path).stat().st_size/1024/1024:.2f} MB")
     
     try:
-        from services.history_video_service import HistoryVideoService
-        from core.config import Settings
-        
-        settings = Settings()
+        from service.services.history_video_service import HistoryVideoService
         
         print("\n" + "=" * 70)
         print("步骤1: 初始化历史视频服务")
@@ -67,11 +69,8 @@ async def test_local_video():
         
         # 配置参考线
         test_config = {
-            "ref_line": {
-                "point_a": [480, 819],
-                "point_b": [1740, 766],
-                "positive_cross_direction": 1
-            }
+            # 不传 ref_line 时正式服务会使用 1280 推理画面的默认横线。
+            # 不限制 max_frames，默认测试完整视频。
         }
         
         service = HistoryVideoService(
@@ -97,26 +96,13 @@ async def test_local_video():
         
         start_time = time.time()
         
-        # 直接处理本地文件(跳过下载)
-        service.temp_video_path = Path(video_path)
-        
-        # 初始化检测引擎
-        from engine.detection_engine import DetectionEngine
-        service.detection_engine = DetectionEngine(service.config, task_id=service.task_id)
-        await service.detection_engine.initialize()
-        
-        # 处理视频
-        final_stats = await service._process_video(Path(video_path))
-        
-        # 生成输出视频
-        output_video_url = await service._generate_output_video()
-        
-        # 保存异常帧
-        img_urls = await service._save_abnormal_frames()
-        
-        # 清理检测引擎
-        if service.detection_engine:
-            await service.detection_engine.cleanup()
+        # 走正式历史任务入口，避免绕过优化流水线初始化逻辑。
+        await service.process()
+        final_stats = service.final_stats
+        output_video_url = service.output_video_url
+        img_urls = service.abnormal_frame_urls
+        pipeline_profile = service.last_pipeline_profile
+        pipeline_elapsed = float(pipeline_profile.get("elapsed_s", 0.0) or 0.0)
         
         elapsed_time = time.time() - start_time
         
@@ -124,7 +110,20 @@ async def test_local_video():
         print("步骤3: 测试结果")
         print("=" * 70)
         
-        print(f"\n⏱️ 处理耗时: {elapsed_time:.2f}秒 ({elapsed_time/60:.2f}分钟)")
+        print(f"\n⏱️ 总耗时: {elapsed_time:.2f}秒 ({elapsed_time/60:.2f}分钟)")
+        if pipeline_elapsed > 0:
+            print(
+                f"⏱️ 流水线耗时(对齐replay elapsed_s): "
+                f"{pipeline_elapsed:.2f}秒 ({pipeline_elapsed/60:.2f}分钟)"
+            )
+            print(
+                f"⏱️ 并行分发: target_batch={pipeline_profile.get('parallel_dispatch_batch_size', '')}, "
+                f"avg_batch={float(pipeline_profile.get('dispatch_batch_avg', 0.0) or 0.0):.2f}"
+            )
+            print(
+                f"⏱️ 录制分辨率: "
+                f"{pipeline_profile.get('record_output_width', '')}x{pipeline_profile.get('record_output_height', '')}"
+            )
         
         if final_stats:
             print(f"\n📊 点数统计:")

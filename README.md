@@ -29,7 +29,8 @@
 - 历史视频默认走中心裁剪 ONNX 检测链路
 - 历史视频默认已切到 `8batch` 权重
 - 历史视频处理坚持全帧，不依赖跳帧提速
-- 历史视频链路已经改造成异步流水线
+- 历史视频和实时点数已经共用统一视频点数流水线
+- 当前提速方法是先拆流水线，再把慢阶段拆成内部并行分支
 - 实时点数已补充 emergency 内存保护和快速释放逻辑
 - `service/docs` 已完成按用途和时间线整理
 
@@ -43,9 +44,10 @@
 
 | 主题 | 过去状态 | 当前状态 | 价值 |
 | --- | --- | --- | --- |
-| 历史视频处理 | 单帧主链路，推理与写盘耦合 | 全帧异步流水线，支持 batch 推理 | 提升吞吐，降低主线程阻塞 |
+| 历史视频处理 | 单帧主链路，推理与写盘耦合 | 统一视频点数流水线，支持 batch 推理和内部并行分支 | 提升吞吐，降低主线程阻塞 |
 | 模型接入 | 传统 ONNX 检测器 | 中心裁剪 `crop detector` + `8batch` 权重 | 提升历史视频处理速度 |
-| 视频输出 | 算法、绘制、写盘耦合 | 支持 `need_video=false` 极速模式 | 适合仅计数任务 |
+| 视频输出 | 算法、绘制、写盘耦合 | 长驻 ffmpeg writer，支持 `need_video=false` 极速模式 | 减少尾部转码和内存堆帧 |
+| 实时/历史架构 | 两条链路分别维护 | `service/pipelines/video_count_pipeline.py` 统一编排 | 后续优化集中维护 |
 | 历史任务提交 | 超限直接失败 | 支持排队、预计等待时间、进度查询 | 更适合后端系统集成 |
 | 实时流稳定性 | emergency 更偏“断连接” | emergency 会主动释放后端重资源 | 降低测试机崩溃风险 |
 | 文档体系 | 平铺文件，难检索 | 主文档 + 分类目录 + 时间线 | 便于持续维护 |
@@ -62,7 +64,8 @@ mindmap
     历史视频提速
       中心裁剪 ONNX
       8batch
-      异步流水线
+      统一流水线
+      内部分支并行
       极速模式
     稳定性
       并发控制
@@ -92,7 +95,7 @@ mindmap
 | 推理耗时（稳态） | 76-150ms | 50-96ms | 47-86ms |
 | 末尾处理 FPS | 9.6 | 12.6 | 14.3 |
 | 算法处理耗时 | ~6min | ~5min | ~4.3min |
-| ffmpeg 转码耗时 | 63.6s | 60.4s | 无 |
+| 旧 ffmpeg 转码耗时 | 63.6s | 60.4s | 无 |
 | 任务总耗时 | ~7.5min | ~6min | ~4.4min |
 | 峰值内存 RSS | ~3.4GB | ~4.5GB | ~3.1GB |
 | 加速比 | 1.00x | 1.25x | 1.70x |
@@ -101,7 +104,7 @@ mindmap
 
 - 中心裁剪模型本身就带来约 `25%` 级别提升。
 - 关闭视频输出后，总体速度可进一步接近 `1.7x`。
-- ffmpeg 转码仍然是明显尾部耗时来源。
+- 这组是旧链路基线；当前录制已收敛为长驻 ffmpeg writer，后续主要观察 `record_render` 和 `record_ffmpeg_write`。
 
 ### 3.2 当前默认 `8batch` 回归结果
 
@@ -125,7 +128,7 @@ mindmap
 
 - `batch=8` 已经验证为真实生效，不是伪批处理。
 - 点数结果与 `batch=4` 一致，说明当前切换没有观察到计数漂移。
-- 代价是内存压力明显升高，因此更适合资源较宽松的机器。
+- 代价是内存、显存和 CPU 压力明显升高，因此更适合资源较宽松的机器。
 
 ## 4. 项目架构图
 
@@ -136,6 +139,9 @@ flowchart LR
 
     B --> E[DetectionEngine]
     D --> E
+    B --> P[video_count_pipeline]
+    D --> P
+    P --> E
 
     E --> F[deliverable_pack 算法模块]
     F --> G[YOLO / ONNX / ByteTrack / OCR]
@@ -156,13 +162,16 @@ flowchart LR
 ```mermaid
 flowchart TD
     A[WebSocket 建连] --> B[start 控制消息]
-    B --> C[接收视频帧]
-    C --> D[DetectionEngine 推理]
-    D --> E[跟踪与过线计数]
-    E --> F[返回处理后帧]
-    E --> G[周期性 stats 推送]
-    F --> H[收到 stop]
-    H --> I[视频生成/异常帧保存/回调]
+    B --> C[run_realtime_websocket_pipeline]
+    C --> D[接收/解码队列]
+    D --> E[预处理 workers]
+    E --> F[并行推理 engines]
+    F --> G[有序跟踪与过线计数]
+    G --> H[stats/JPEG 回传]
+    G --> I[ffmpeg 录制]
+    H --> J[收到 stop]
+    I --> K[异常帧保存/回调]
+    J --> K
 ```
 
 ### 5.2 历史视频链路
@@ -174,13 +183,13 @@ flowchart TD
     C -- 是 --> D[进入历史任务队列]
     C -- 否 --> E[下载视频]
     D --> E
-    E --> F[读帧线程]
-    F --> G[batch 预处理]
-    G --> H[主线程 batch 推理]
-    H --> I[跟踪/计数/异常帧判断]
-    I --> J{need_video}
-    J -- true --> K[写盘线程]
-    K --> L[ffmpeg 转码]
+    E --> F[run_history_video_pipeline]
+    F --> G[读帧/解码队列]
+    G --> H[预处理 workers]
+    H --> I[并行推理 engines]
+    I --> J[有序跟踪/计数/异常帧判断]
+    J --> K{need_video}
+    K -- true --> L[录制渲染 workers + ffmpeg writer]
     J -- false --> M[极速模式仅计数]
     L --> N[回调后端]
     M --> N
@@ -204,6 +213,7 @@ number-of-aisle-points/
 │   ├── core/
 │   ├── docs/
 │   ├── engine/
+│   ├── pipelines/
 │   ├── schemas/
 │   ├── services/
 │   ├── tests/
@@ -359,7 +369,7 @@ ws://{host}:{port}/api/v1/video/ws/video/{stream_id}
 常见控制消息：
 
 ```json
-{ "type": "start", "config": { "ref_line": { "point_a": [618, 766], "point_b": [1720, 720] } } }
+{ "type": "start", "config": { "ref_line": { "point_a": [0, 768], "point_b": [1280, 768] } } }
 { "type": "get_stats" }
 { "type": "heartbeat" }
 { "type": "stop" }
@@ -380,8 +390,8 @@ POST /api/v1/history/process
   "need_video": true,
   "config": {
     "ref_line": {
-      "point_a": [618, 766],
-      "point_b": [1720, 720]
+      "point_a": [0, 768],
+      "point_b": [1280, 768]
     },
     "positive_cross_direction": 1
   }
@@ -444,6 +454,7 @@ service/docs/
 维护原则：
 
 - 改历史视频主链路，优先更新历史视频主文档
+- 改统一视频点数流水线，优先同步更新历史主文档和实时链路方案文档
 - 改 emergency / 并发 / 内存阈值，优先更新实时内存主文档
 - 改文档结构和阅读路径，再更新 docs 总览
 

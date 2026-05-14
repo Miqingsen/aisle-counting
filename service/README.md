@@ -83,7 +83,12 @@ REALTIME_PERF_LOG_EVERY_N=300
 CALLBACK_ENV=beta
 CALLBACK_URL_BETA=http://...
 CALLBACK_URL_ONLINE=http://...
-VIDEO_BASE_URL=http://...
+PUBLIC_BASE_URL=http://192.168.3.159:8000
+VIDEO_BASE_URL=
+REALTIME_RECORD_STREAM_OUTPUT=rtmp://192.168.3.159/live/replay
+REALTIME_RECORD_STREAM_HTTP_PORT=8080
+REALTIME_RECORD_STREAM_PLAY_BASE_URL=http://192.168.3.159:8080
+REALTIME_RECORD_STREAM_PLAY_URL=
 ```
 
 ### 4. 配置算法参数
@@ -98,10 +103,31 @@ VIDEO_BASE_URL=http://...
 
 ### 5. 启动服务
 
+如需实时预览，先启动 SRS：
+
+```bash
+cd /mnt/sdc/deepseek_vllm/fengshuisheng/srs/trunk
+./objs/srs -c conf/http.flv.live.conf
+```
+
+看到以下监听日志表示 SRS 正常：
+
+```text
+RTMP listen at tcp://0.0.0.0:1935
+HTTP-Server listen at tcp://0.0.0.0:8080
+```
+
+点数服务从项目根目录启动时会读取根目录 `.env`。其中：
+
+- `REALTIME_RECORD_STREAM_OUTPUT` 是 ffmpeg 推给 SRS 的 RTMP 地址。
+- `REALTIME_RECORD_STREAM_PLAY_BASE_URL` 是平台播放 HTTP-FLV 的基础地址。
+- 任务 `taskId=287` 会自动推流到 `rtmp://192.168.3.159/live/287`，并回传 `http://192.168.3.159:8080/live/287.flv`。
+
 ```bash
 # 从项目根目录
 export PYTHONPATH="${PYTHONPATH}:$(pwd)"
-uvicorn service.app:app --host 0.0.0.0 --port 8000 --reload
+env DEBUG=false PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True \
+uvicorn service.app:app --host 0.0.0.0 --port 8000
 ```
 
 或：
@@ -109,13 +135,14 @@ uvicorn service.app:app --host 0.0.0.0 --port 8000 --reload
 ```bash
 cd service
 export PYTHONPATH="${PYTHONPATH}:$(pwd)/.."
-python app.py
+env DEBUG=false PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True python app.py
 ```
 
 ## 核心组件与职责
 
 - `service/app.py`：应用入口与全局异常处理，启动紧急内存保护。
 - `service/engine/detection_engine.py`：算法接入层，封装交付包检测与跟踪。
+- `service/pipelines/video_count_pipeline.py`：历史视频与实时流共用的视频点数流水线编排层，负责解码、预处理、并行推理、有序计数、输出和录制。
 - `service/services/video_service.py`：实时流编排、分段视频生成、回调。
 - `service/services/history_video_service.py`：历史视频下载、处理、输出与回调。
 - `service/utils/concurrency_manager.py`：全局并发限制与内存阈值检查。
@@ -138,7 +165,7 @@ python app.py
 控制消息示例：
 
 ```json
-{ "type": "start", "config": { "ref_line": { "point_a": [618, 766], "point_b": [1720, 720] } } }
+{ "type": "start", "config": { "ref_line": { "point_a": [0, 768], "point_b": [1280, 768] } } }
 { "type": "stop" }
 { "type": "get_stats" }
 { "type": "heartbeat" }
@@ -162,7 +189,7 @@ python app.py
   "task_id": "123",
   "video_url": "http://example.com/video.mp4",
   "config": {
-    "ref_line": { "point_a": [618, 766], "point_b": [1720, 720] },
+    "ref_line": { "point_a": [0, 768], "point_b": [1280, 768] },
     "positive_cross_direction": 1
   }
 }
@@ -218,7 +245,7 @@ CALLBACK_URL_ONLINE
 - `imgUrls`
 - `status` 与可选 `error`
 
-输出视频存放于 `service/output/videos`，访问路径由 `VIDEO_BASE_URL` 生成。
+输出视频存放于 `service/output/videos`，访问路径由 `VIDEO_BASE_URL` 生成；`VIDEO_BASE_URL` 留空时由 `PUBLIC_BASE_URL + /videos` 推导。异常图 `imgUrls` 与视频地址使用同一套公开地址。实时预览只有在 `REALTIME_RECORD_STREAM_OUTPUT` 非空时才推流并回传 `playUrl/flvUrl/viewUrl`；当前本机配置使用 SRS：RTMP `1935`，HTTP-FLV `8080`。若部署了网关，应配置 `REALTIME_RECORD_STREAM_PLAY_BASE_URL` 或直接配置 `REALTIME_RECORD_STREAM_PLAY_URL`。
 
 ## 日志与排障
 
@@ -238,12 +265,13 @@ CALLBACK_URL_ONLINE
 检查 `HISTORY_QUEUE_TIMEOUT` 与当前并发占用，必要时扩容或缩短超时快速失败。
 
 3. 无法生成视频
-检查 `VIDEO_BASE_URL`、输出目录权限与 ffmpeg/opencv 环境。
+检查 `PUBLIC_BASE_URL`/`VIDEO_BASE_URL`、输出目录权限与 ffmpeg/opencv 环境。
 
 ## 相关文档
 
 - `service/docs/00_只看这5份就能上手.md`
 - `service/docs/00_历史视频提速与8batch主文档.md`
+- `service/docs/02_方案设计/05_实时点数链路升级方案.md`
 - `service/docs/00_实时点数内存保护主文档.md`
 - `service/docs/README.md`
 - `service/docs/01_功能与接口/03_任务排队接口文档.md`

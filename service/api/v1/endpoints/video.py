@@ -4,21 +4,26 @@
 提供WebSocket视频流处理接口
 """
 
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent.parent.parent))
-
 import asyncio
 import json
 import time
-from typing import Dict, Optional
+import re
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
 from service.core.config import settings
 from service.core.logger import get_logger
 from service.core.exceptions import WebSocketException
-from service.schemas.video import WebSocketMessage, CountingStats
+from service.core.url_builder import infer_stream_play_url
+from service.schemas.video import (
+    ActiveStreamsData,
+    ActiveStreamsResponse,
+    CapacityStatusData,
+    CapacityStatusResponse,
+    CountingStats,
+    WebSocketMessage,
+)
 from service.services.video_service import VideoProcessingService
 from service.utils import get_concurrency_manager
 from service.utils.progress_manager import get_progress_manager
@@ -29,11 +34,26 @@ try:
     DEBUG_LOGGING_ENABLED = True
 except ImportError:
     DEBUG_LOGGING_ENABLED = False
-    def log_request(*args, **kwargs):
-        pass
+
+    def log_request(*args: Any, **kwargs: Any) -> None:
+        logger.debug("debug request logging unavailable")
 
 router = APIRouter()
 logger = get_logger("video_endpoint")
+
+
+def _safe_stream_name(value: str) -> str:
+    safe = re.sub(r"[^0-9A-Za-z_.-]+", "_", str(value or "").strip())
+    return safe.strip("._-") or "replay"
+
+
+def _task_stream_output(task_id: str, configured_output: str) -> str:
+    if not configured_output:
+        return ""
+    if configured_output != settings.REALTIME_RECORD_STREAM_OUTPUT:
+        return configured_output
+    base = configured_output.rsplit("/", 1)[0]
+    return f"{base}/{_safe_stream_name(task_id)}"
 
 # 存储活动的WebSocket连接
 active_connections: Dict[str, WebSocket] = {}
@@ -44,7 +64,7 @@ active_services: Dict[str, VideoProcessingService] = {}
 async def video_stream_websocket(
     websocket: WebSocket, 
     stream_id: str
-):
+) -> None:
     """
     WebSocket视频流处理端点
     
@@ -239,8 +259,8 @@ async def video_stream_websocket(
                 logger.error(f"JSON解析错误: {e}")
                 try:
                     await send_error_message(websocket, "JSON格式错误", str(e))
-                except:
-                    logger.error("发送错误消息失败，连接可能已断开")
+                except (WebSocketDisconnect, RuntimeError) as exc:
+                    logger.error(f"发送错误消息失败，连接可能已断开: {exc}")
                     break
             
             except WebSocketDisconnect:
@@ -282,8 +302,8 @@ async def video_stream_websocket(
                            f"详情={e}", exc_info=True)
                 try:
                     await send_error_message(websocket, "处理消息失败", str(e))
-                except:
-                    logger.info("发送错误消息失败，连接已断开")
+                except (WebSocketDisconnect, RuntimeError) as exc:
+                    logger.info(f"发送错误消息失败，连接已断开: {exc}")
                     break
                 # 继续处理下一条消息（如果连接仍然存活）
     
@@ -299,8 +319,8 @@ async def video_stream_websocket(
             logger.error(f"WebSocket处理异常: {e}", exc_info=True)
             try:
                 await send_error_message(websocket, "服务器错误", str(e))
-            except:
-                pass
+            except (WebSocketDisconnect, RuntimeError) as exc:
+                logger.debug(f"发送服务器错误消息失败: stream_id={stream_id}, error={exc}")
     
     finally:
         # 计算连接持续时间
@@ -315,6 +335,12 @@ async def video_stream_websocket(
         
         # 【并发控制】注销流
         concurrency_mgr = get_concurrency_manager()
+        if video_service:
+            await concurrency_mgr.update_stream_stats(
+                stream_id=stream_id,
+                frame_count=video_service.frame_count,
+                memory_mb=video_service.memory_monitor.get_memory_mb(),
+            )
         await concurrency_mgr.unregister_stream(stream_id)
         
         # 清理资源
@@ -349,22 +375,49 @@ async def handle_control_message(
     try:
         if msg_type == "start":
             config = data.get("config", {})
+            task_id = str(data.get("taskId") or config.get("taskId") or stream_id)
+            video_service.task_id = task_id
 
             output_mode = config.get("output_mode", settings.REALTIME_OUTPUT_MODE)
             need_video = config.get("need_realtime_video", settings.REALTIME_NEED_VIDEO)
             need_record = config.get("need_record_video", settings.REALTIME_NEED_RECORD)
+            decoder = config.get("decoder", settings.REALTIME_DECODER)
+            stream_output = _task_stream_output(
+                task_id,
+                config.get("ffmpeg_record_stream_output", settings.REALTIME_RECORD_STREAM_OUTPUT),
+            )
+            stream_format = config.get("ffmpeg_record_stream_format", settings.REALTIME_RECORD_STREAM_FORMAT)
+            explicit_play_url = config.get("ffmpeg_record_stream_play_url", settings.REALTIME_RECORD_STREAM_PLAY_URL)
+            play_url = infer_stream_play_url(stream_output, explicit_play_url)
             video_service.set_output_mode(output_mode)
             video_service.set_pipeline_flags(need_video=need_video, need_record=need_record)
+            video_service.set_decoder_mode(decoder)
+            video_service.set_record_stream_config(
+                stream_output=stream_output,
+                stream_format=stream_format,
+                play_url=explicit_play_url,
+            )
 
             logger.info(
                 f"启动视频处理: stream_id={stream_id}, task_id={video_service.task_id}, "
-                f"output_mode={output_mode}, need_video={need_video}, need_record={need_record}"
+                f"output_mode={output_mode}, need_video={need_video}, need_record={need_record}, decoder={decoder}"
             )
 
             await video_service.start(config)
+            await video_service._send_view_url_callback(task_id=video_service.task_id, view_url=play_url)
             message = WebSocketMessage(
                 type="status",
-                data={"status": "started", "message": "视频流处理已开始(流水线模式)"}
+                data={
+                    "status": "started",
+                    "message": "视频流处理已开始(流水线模式)",
+                    "streamOutput": stream_output,
+                    "streamFormat": stream_format,
+                    "playUrl": play_url,
+                    "flvUrl": play_url if stream_format == "flv" else "",
+                    "rtmpUrl": stream_output if stream_output.startswith("rtmp://") else "",
+                    "videoTransport": "http-flv" if play_url else ("rtmp" if stream_output else "websocket"),
+                    "decoder": decoder,
+                }
             )
             await websocket.send_json(message.model_dump(mode='json'))
 
@@ -533,32 +586,65 @@ def _maybe_log_realtime_perf(
     if stats.frame_count % settings.REALTIME_PERF_LOG_EVERY_N != 0:
         return
 
-    profile = video_service.get_last_frame_profile()
+    profile = video_service.get_realtime_perf_snapshot()
     total_no_send_ms = float(profile.get("total_ms_without_send", 0.0))
     total_with_send_ms = total_no_send_ms + send_ms
 
+    logger.info("=" * 88)
+    logger.info("📊 [实时点数性能剖析]")
     logger.info(
-        "实时性能: "
-        f"stream_id={stream_id}, "
-        f"frame={stats.frame_count}, "
-        f"detector={profile.get('detector_name', 'unknown')}, "
-        f"used_1280={profile.get('used_1280', False)}, "
-        f"in={frame_data_size}B, "
-        f"out={output_size}B, "
-        f"decode_ms={profile.get('decode_ms', 0.0):.1f}, "
-        f"crop_ms={profile.get('crop_ms', 0.0):.1f}, "
-        f"pre_ms={profile.get('pre_ms', 0.0):.1f}, "
-        f"infer_ms={profile.get('infer_ms', 0.0):.1f}, "
-        f"det_post_ms={profile.get('det_post_ms', 0.0):.1f}, "
-        f"filter_ms={profile.get('filter_ms', 0.0):.1f}, "
-        f"track_ms={profile.get('track_ms', 0.0):.1f}, "
-        f"draw_ms={profile.get('draw_ms', 0.0):.1f}, "
-        f"encode_ms={profile.get('encode_ms', 0.0):.1f}, "
-        f"send_ms={send_ms:.1f}, "
-        f"engine_ms={profile.get('engine_total_ms', 0.0):.1f}, "
-        f"total_no_send_ms={total_no_send_ms:.1f}, "
-        f"total_with_send_ms={total_with_send_ms:.1f}"
+        f"stream_id={stream_id} frame={stats.frame_count} task_id={stats.task_id} "
+        f"output_mode={profile.get('output_mode', 'unknown')} "
+        f"need_video={profile.get('need_video')} need_record={profile.get('need_record')}"
     )
+    logger.info(
+        f"input={frame_data_size}B output={output_size}B "
+        f"detector={profile.get('detector_name', 'unknown')} "
+        f"used_1280={profile.get('used_1280', False)}"
+    )
+    logger.info(
+        f"decode={profile.get('decode_ms', 0.0):.1f}ms "
+        f"queue_wait={profile.get('queue_wait_ms', 0.0):.1f}ms "
+        f"batch_wait={profile.get('batch_wait_ms', 0.0):.1f}ms "
+        f"crop={profile.get('crop_ms', 0.0):.1f}ms "
+        f"pre={profile.get('pre_ms', 0.0):.1f}ms "
+        f"infer={profile.get('infer_ms', 0.0):.1f}ms "
+        f"det_post={profile.get('det_post_ms', 0.0):.1f}ms "
+        f"filter={profile.get('filter_ms', 0.0):.1f}ms "
+        f"track={profile.get('track_ms', 0.0):.1f}ms "
+        f"draw={profile.get('draw_ms', 0.0):.1f}ms "
+        f"ocr={profile.get('ocr_ms', 0.0):.1f}ms "
+        f"encode={profile.get('encode_ms', 0.0):.1f}ms "
+        f"send={send_ms:.1f}ms"
+    )
+    if total_no_send_ms > 0 and total_with_send_ms > 0:
+        logger.info(
+            f"engine={profile.get('engine_total_ms', 0.0):.1f}ms "
+            f"processor_loop_total={profile.get('processor_loop_total_ms', 0.0):.1f}ms "
+            f"total_frame_wall={profile.get('total_frame_wall_ms', 0.0):.1f}ms "
+            f"total_no_send={total_no_send_ms:.1f}ms "
+            f"total_with_send={total_with_send_ms:.1f}ms "
+            f"throughput_no_send={1000.0 / total_no_send_ms:.2f}fps "
+            f"throughput_with_send={1000.0 / total_with_send_ms:.2f}fps"
+        )
+    logger.info(
+        f"batch_cfg={profile.get('configured_batch_size')} "
+        f"batch_items={profile.get('last_batch_items')} "
+        f"batch_decoded={profile.get('last_batch_decoded')} "
+        f"batch_timeout={profile.get('batch_timeout_ms')}ms "
+        f"recv_q={profile.get('recv_q_size_after_collect', 'n/a')}/{profile.get('recv_q_maxsize', 'n/a')} "
+        f"send_q={profile.get('last_send_q_size', 'n/a')}/{profile.get('send_q_maxsize', 'n/a')}"
+    )
+    if profile.get("input_actual_fps") is not None:
+        logger.info(
+            f"input_fps={profile.get('input_actual_fps', 0.0):.2f} "
+            f"input_avg_interval={profile.get('input_avg_interval_ms', 0.0):.2f}ms "
+            f"input_std_interval={profile.get('input_std_interval_ms', 0.0):.2f}ms "
+            f"input_resolution={profile.get('input_resolution', 'n/a')} "
+            f"input_avg_size={profile.get('input_avg_frame_kb', 0.0):.2f}KB "
+            f"input_bitrate={profile.get('input_estimated_mbps', 0.0):.2f}Mbps"
+        )
+    logger.info("=" * 88)
 
 
 async def send_error_message(websocket: WebSocket, message: str, details: str):
@@ -582,34 +668,35 @@ async def send_error_message(websocket: WebSocket, message: str, details: str):
 
 @router.get(
     "/streams/active",
+    response_model=ActiveStreamsResponse,
     summary="获取活动连接",
     description="获取当前所有活动的视频流连接",
     tags=["Video"]
 )
-async def get_active_streams():
+async def get_active_streams() -> ActiveStreamsResponse:
     """
     获取活动的视频流连接列表
     """
     concurrency_mgr = get_concurrency_manager()
     system_status = concurrency_mgr.get_system_status()
     
-    return {
-        "success": True,
-        "data": {
-            "active_streams": list(active_connections.keys()),
-            "total_count": len(active_connections),
-            "system_status": system_status
-        }
-    }
+    return ActiveStreamsResponse(
+        data=ActiveStreamsData(
+            active_streams=list(active_connections.keys()),
+            total_count=len(active_connections),
+            system_status=system_status,
+        )
+    )
 
 
 @router.get(
     "/streams/capacity",
+    response_model=CapacityStatusResponse,
     summary="获取服务器容量状态",
     description="获取服务器当前负载和剩余容量",
     tags=["Video"]
 )
-async def get_capacity_status():
+async def get_capacity_status() -> CapacityStatusResponse:
     """
     获取服务器容量状态
     
@@ -619,21 +706,22 @@ async def get_capacity_status():
     can_accept, reason = await concurrency_mgr.can_accept_new_stream()
     system_status = concurrency_mgr.get_system_status()
     
-    return {
-        "success": True,
-        "data": {
-            "can_accept_new_stream": can_accept,
-            "reason": reason,
-            "active_streams": system_status["active_streams"],
-            "max_concurrent_streams": system_status["max_concurrent_streams"],
-            "system_memory_percent": system_status["system_memory_percent"],
-            "process_memory_mb": system_status["process_memory_mb"],
-            "available_slots": system_status["max_concurrent_streams"] - system_status["active_streams"]
-        }
-    }
+    return CapacityStatusResponse(
+        data=CapacityStatusData(
+            can_accept_new_stream=can_accept,
+            reason=reason,
+            active_streams=system_status["active_streams"],
+            max_concurrent_streams=system_status["max_concurrent_streams"],
+            system_memory_percent=system_status["system_memory_percent"],
+            process_memory_mb=system_status["process_memory_mb"],
+            available_slots=(
+                system_status["max_concurrent_streams"] - system_status["active_streams"]
+            ),
+        )
+    )
 
 
-async def stop_all_streams():
+async def stop_all_streams() -> None:
     """
     紧急停止所有活动的视频流
     
@@ -671,14 +759,14 @@ async def stop_all_streams():
             
             try:
                 await websocket.send_json(error_msg.model_dump(mode='json'))
-            except:
-                pass  # 忽略发送失败
+            except Exception as exc:
+                logger.debug(f"紧急停止消息发送失败: stream_id={stream_id}, error={exc}")
             
             # 关闭连接
             try:
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            except:
-                pass  # 忽略关闭失败
+            except Exception as exc:
+                logger.debug(f"紧急关闭WebSocket失败: stream_id={stream_id}, error={exc}")
             
         except Exception as e:
             logger.error(f"关闭流失败: {stream_id}, error={e}")

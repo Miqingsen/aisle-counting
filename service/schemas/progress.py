@@ -93,3 +93,18 @@ class ProgressResponse(BaseModel):
                 }
             }
         }
+
+
+class AllTasksProgressData(BaseModel):
+    """所有任务进度数据"""
+
+    total: int = Field(description="任务总数")
+    tasks: list[dict] = Field(default_factory=list, description="任务进度列表")
+
+
+class AllTasksProgressResponse(BaseModel):
+    """所有任务进度查询响应"""
+
+    code: int = Field(default=200, description="响应码")
+    message: str = Field(default="success", description="响应消息")
+    data: Optional[AllTasksProgressData] = Field(default=None, description="所有任务进度数据")

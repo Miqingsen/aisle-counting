@@ -20,5 +20,11 @@ echo ""
 # 启动服务
 echo "[3] 启动FastAPI服务..."
 echo "=========================================="
-cd /mnt/sdc/deepseek_vllm/算法开发/过道点数/number-of-aisle-points/service
-python app.py
+PROJECT_ROOT="/mnt/sdc/deepseek_vllm/fengshuisheng/number-of-aisle-points"
+CODE_DIR="${PROJECT_ROOT}/deliverable_pack/Linux/code"
+DETECTION_MODULES_DIR="${CODE_DIR}/detection_modules"
+
+export PYTHONPATH="${PROJECT_ROOT}:${CODE_DIR}:${DETECTION_MODULES_DIR}:${PYTHONPATH}"
+
+cd "${PROJECT_ROOT}"
+python -m service.app

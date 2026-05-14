@@ -5,20 +5,28 @@
 """
 
 import json
-from datetime import datetime
-from typing import List, Dict, Optional
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
-from fastapi.responses import JSONResponse
 from collections import deque
+from datetime import datetime
 from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query
 
 from service.core.logger import get_logger
+from service.schemas.common import SimpleMessageResponse
+from service.schemas.debug import (
+    DebugFrameStats,
+    DebugLogStatsData,
+    DebugLogStatsResponse,
+    DebugLogsData,
+    DebugLogsResponse,
+)
 
 router = APIRouter()
 logger = get_logger("debug_endpoint")
 
 # 存储最近的请求日志（内存中保存最近1000条）
-request_logs = deque(maxlen=1000)
+request_logs: deque[dict[str, Any]] = deque(maxlen=1000)
 
 # 日志文件路径
 log_dir = Path(__file__).parent.parent.parent.parent / "logs"
@@ -26,7 +34,7 @@ log_dir.mkdir(exist_ok=True)
 debug_log_file = log_dir / "client_requests.log"
 
 
-def log_request(log_type: str, stream_id: str, data: Dict, size: Optional[int] = None):
+def log_request(log_type: str, stream_id: str, data: dict[str, Any], size: int | None = None) -> None:
     """
     记录请求日志
     
@@ -49,23 +57,24 @@ def log_request(log_type: str, stream_id: str, data: Dict, size: Optional[int] =
     
     # 写入文件
     try:
-        with open(debug_log_file, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(log_entry, ensure_ascii=False) + '\n')
-    except Exception as e:
-        logger.error(f"写入调试日志失败: {e}")
+        with debug_log_file.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        logger.error(f"写入调试日志失败: {exc}")
 
 
 @router.get(
     "/logs",
     summary="获取客户端请求日志",
     description="获取最近的客户端请求日志，用于调试",
-    tags=["Debug"]
+    tags=["Debug"],
+    response_model=DebugLogsResponse,
 )
 async def get_request_logs(
     limit: int = Query(default=100, ge=1, le=1000, description="返回的日志数量"),
-    log_type: Optional[str] = Query(default=None, description="过滤日志类型"),
-    stream_id: Optional[str] = Query(default=None, description="过滤视频流ID")
-):
+    log_type: str | None = Query(default=None, description="过滤日志类型"),
+    stream_id: str | None = Query(default=None, description="过滤视频流ID"),
+) -> DebugLogsResponse:
     """
     获取客户端请求日志
     
@@ -83,30 +92,25 @@ async def get_request_logs(
     # 限制数量（取最新的）
     logs = logs[-limit:]
     
-    return {
-        "success": True,
-        "data": {
-            "total": len(logs),
-            "logs": logs
-        }
-    }
+    return DebugLogsResponse(data=DebugLogsData(total=len(logs), logs=logs))
 
 
 @router.get(
     "/logs/stats",
     summary="获取日志统计",
     description="获取客户端请求的统计信息",
-    tags=["Debug"]
+    tags=["Debug"],
+    response_model=DebugLogStatsResponse,
 )
-async def get_logs_stats():
+async def get_logs_stats() -> DebugLogStatsResponse:
     """
     获取日志统计信息
     """
     logs = list(request_logs)
     
     # 统计各类型数量
-    type_counts = {}
-    stream_counts = {}
+    type_counts: dict[str, int] = {}
+    stream_counts: dict[str, int] = {}
     
     for log in logs:
         log_type = log.get("type", "unknown")
@@ -120,28 +124,28 @@ async def get_logs_stats():
     
     avg_frame_size = sum(frame_sizes) / len(frame_sizes) if frame_sizes else 0
     
-    return {
-        "success": True,
-        "data": {
-            "total_logs": len(logs),
-            "type_counts": type_counts,
-            "stream_counts": stream_counts,
-            "frame_stats": {
-                "total_frames": len(frame_sizes),
-                "avg_size_bytes": int(avg_frame_size),
-                "avg_size_kb": round(avg_frame_size / 1024, 2)
-            }
-        }
-    }
+    return DebugLogStatsResponse(
+        data=DebugLogStatsData(
+            total_logs=len(logs),
+            type_counts=type_counts,
+            stream_counts=stream_counts,
+            frame_stats=DebugFrameStats(
+                total_frames=len(frame_sizes),
+                avg_size_bytes=int(avg_frame_size),
+                avg_size_kb=round(avg_frame_size / 1024, 2),
+            ),
+        )
+    )
 
 
 @router.delete(
     "/logs",
     summary="清空日志",
     description="清空所有调试日志",
-    tags=["Debug"]
+    tags=["Debug"],
+    response_model=SimpleMessageResponse,
 )
-async def clear_logs():
+async def clear_logs() -> SimpleMessageResponse:
     """
     清空所有调试日志
     """
@@ -149,19 +153,16 @@ async def clear_logs():
     
     # 清空日志文件
     try:
-        with open(debug_log_file, 'w', encoding='utf-8') as f:
+        with debug_log_file.open("w", encoding="utf-8") as f:
             f.write("")
-    except Exception as e:
-        logger.error(f"清空日志文件失败: {e}")
+    except OSError as exc:
+        logger.error(f"清空日志文件失败: {exc}")
     
-    return {
-        "success": True,
-        "message": "日志已清空"
-    }
+    return SimpleMessageResponse(message="日志已清空")
 
 
 @router.websocket("/ws/monitor")
-async def debug_monitor_websocket(websocket: WebSocket):
+async def debug_monitor_websocket(websocket: WebSocket) -> None:
     """
     实时监控WebSocket端点
     
@@ -206,4 +207,4 @@ async def debug_monitor_websocket(websocket: WebSocket):
 
 
 # 导出日志函数供其他模块使用
-__all__ = ['log_request', 'router']
+__all__ = ["log_request", "router"]

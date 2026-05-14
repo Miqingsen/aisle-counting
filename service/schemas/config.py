@@ -13,18 +13,18 @@ class RefLineConfig(BaseModel):
     
     point_a: List[int] = Field(
         description="参考线起点坐标 [x, y]",
-        example=[618, 766]
+        example=[0, 768]
     )
     point_b: List[int] = Field(
         description="参考线终点坐标 [x, y]",
-        example=[1720, 720]
+        example=[1280, 768]
     )
     
     class Config:
         json_schema_extra = {
             "example": {
-                "point_a": [618, 766],
-                "point_b": [1720, 720]
+                "point_a": [0, 768],
+                "point_b": [1280, 768]
             }
         }
 
@@ -209,8 +209,8 @@ class VideoProcessingConfig(BaseModel):
         json_schema_extra = {
             "example": {
                 "ref_line": {
-                    "point_a": [618, 766],
-                    "point_b": [1720, 720]
+                    "point_a": [0, 768],
+                    "point_b": [1280, 768]
                 },
                 "positive_cross_direction": 1,
                 "detector": {

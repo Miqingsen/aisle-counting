@@ -4,11 +4,7 @@
 封装deliverable_pack中的检测算法
 """
 
-import sys
 from pathlib import Path
-
-# 添加项目根目录到Python路径
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 import os
 import cv2
@@ -83,37 +79,25 @@ class DetectionEngine:
             # 加载配置文件
             self._load_config()
             
-            # 添加代码路径到sys.path
-            code_dir = str(settings.CODE_DIR)
-            if code_dir not in sys.path:
-                sys.path.insert(0, code_dir)
-                logger.info(f"添加代码路径到sys.path: {code_dir}")
-            
-            # 添加detection_modules路径
-            detection_modules_dir = str(settings.CODE_DIR / "detection_modules")
-            if detection_modules_dir not in sys.path:
-                sys.path.insert(0, detection_modules_dir)
-                logger.info(f"添加detection_modules路径到sys.path: {detection_modules_dir}")
-            
             # 导入检测模块
             try:
                 from yolo_onnx_detector import YOLOONNXDetector
                 from bytetrack_advanced import ByteTrackAdvanced
                 from detection_filter import DetectionFilter
-                from OCR_detector import OCRTextRecognizer
                 logger.info("检测模块导入成功")
             except ImportError as e:
                 logger.error(f"导入检测模块失败: {e}")
-                # 尝试从detection_modules导入
                 try:
                     from detection_modules.yolo_onnx_detector import YOLOONNXDetector
                     from detection_modules.bytetrack_advanced import ByteTrackAdvanced
                     from detection_modules.detection_filter import DetectionFilter
-                    from detection_modules.OCR_detector import OCRTextRecognizer
                     logger.info("从detection_modules导入模块成功")
                 except ImportError as e2:
                     logger.error(f"从detection_modules导入也失败: {e2}")
-                    raise DetectionException(f"无法导入检测模块: {str(e2)}")
+                    raise DetectionException(
+                        "无法导入检测模块，请通过启动脚本或PYTHONPATH包含 "
+                        f"{settings.CODE_DIR} 和 {settings.CODE_DIR / 'detection_modules'}: {e2}"
+                    )
             
             # 初始化检测器
             detector_cfg = self.cfg.get("detector", {})
@@ -145,16 +129,26 @@ class DetectionEngine:
                     from yolo_onnx_crop_detector import YoloOnnxCropDetector
                 except ImportError:
                     from detection_modules.yolo_onnx_crop_detector import YoloOnnxCropDetector
-                
+
                 crop_640 = settings.CROP_MODEL_PATH_640
                 crop_1280 = settings.CROP_MODEL_PATH_1280
-                logger.info(f"使用中心裁剪检测器: 640={crop_640}, 1280={crop_1280}")
+                force_model_size = int(self.config.get("force_model_size", 0) or 0)
+                if force_model_size == 1280:
+                    logger.info(f"使用中心裁剪检测器: active_model=1280, model_path={crop_1280}")
+                elif force_model_size == 640:
+                    logger.info(f"使用中心裁剪检测器: active_model=640, model_path={crop_640}")
+                else:
+                    logger.info(
+                        f"使用中心裁剪检测器: active_model=dynamic, "
+                        f"640={crop_640}, 1280={crop_1280}"
+                    )
                 
                 self.yolo_detector = YoloOnnxCropDetector(
                     model_path_640=crop_640,
                     model_path_1280=crop_1280,
                     conf_thr=conf_thr,
                     class_path=classes_path,
+                    force_model_size=force_model_size,
                 )
                 logger.info("CropDetector初始化成功")
             else:
@@ -179,7 +173,12 @@ class DetectionEngine:
                 logger.info("执行检测器warmup...")
                 dummy = np.zeros((1080, 1920, 3), dtype=np.uint8)
                 self.yolo_detector.set_img_area((1080, 1920))
-                _ = self.yolo_detector.run_inference(dummy)
+                warmup_use_1280 = None
+                if int(self.config.get("force_model_size", 0) or 0) == 1280:
+                    warmup_use_1280 = True
+                elif int(self.config.get("force_model_size", 0) or 0) == 640:
+                    warmup_use_1280 = False
+                _ = self.yolo_detector.run_inference(dummy, use_1280=warmup_use_1280)
                 logger.info("检测器warmup完成")
             
             # 初始化跟踪器
@@ -206,20 +205,29 @@ class DetectionEngine:
             )
             logger.info("检测过滤器初始化成功")
             
-            # 初始化OCR识别器（可选）
-            try:
-                ocr_cfg = self.cfg.get("OCR_detector", {})
-                self.ocr_recognizer = OCRTextRecognizer(
-                    text_detection_model_dir=str(settings.get_absolute_path(
-                        ocr_cfg.get("text_detection_model_dir", "")
-                    )),
-                    text_recognition_model_dir=str(settings.get_absolute_path(
-                        ocr_cfg.get("text_recognition_model_dir", "")
-                    ))
-                )
-                logger.info("OCR识别器初始化成功")
-            except Exception as e:
-                logger.warning(f"OCR识别器初始化失败（可选功能）: {e}")
+            # 初始化OCR识别器（可选，仅用于遮挡时识别画面时间戳）
+            if settings.OCR_ENABLED:
+                try:
+                    try:
+                        from OCR_detector import OCRTextRecognizer
+                    except ImportError:
+                        from detection_modules.OCR_detector import OCRTextRecognizer
+
+                    ocr_cfg = self.cfg.get("OCR_detector", {})
+                    self.ocr_recognizer = OCRTextRecognizer(
+                        text_detection_model_dir=str(settings.get_absolute_path(
+                            ocr_cfg.get("text_detection_model_dir", "")
+                        )),
+                        text_recognition_model_dir=str(settings.get_absolute_path(
+                            ocr_cfg.get("text_recognition_model_dir", "")
+                        ))
+                    )
+                    logger.info("OCR识别器初始化成功")
+                except Exception as e:
+                    logger.warning(f"OCR识别器初始化失败（可选功能）: {e}")
+                    self.ocr_recognizer = None
+            else:
+                logger.info("OCR识别器默认跳过: OCR_ENABLED=false")
                 self.ocr_recognizer = None
             
             self.initialized = True
@@ -347,12 +355,13 @@ class DetectionEngine:
             
             self._update_counting_state(filtered_result)
             
+            display_result = self._select_display_result(filtered_result)
             draw_ms = 0.0
             if skip_draw:
                 canvas = frame
             else:
                 t_draw_start = time.perf_counter()
-                canvas = self.render_frame(frame, filtered_result, self.pos_count, self.back_count)
+                canvas = self.render_frame(frame, display_result, self.pos_count, self.back_count)
                 draw_ms = (time.perf_counter() - t_draw_start) * 1000
             
             self.frame_count += 1
@@ -440,18 +449,44 @@ class DetectionEngine:
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 255), 2)
         cv2.line(canvas, (ref_x1, ref_y1), (ref_x2, ref_y2), (0, 0, 255), 2)
         text_color = self.display_config.get("text_color", [0, 255, 0])
-        cv2.putText(canvas, f"Forward: {forward_count}", (20, 40),
-                   cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
-        cv2.putText(canvas, f"Backward: {backward_count}", (20, 80),
-                   cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
-        cv2.putText(canvas, f"Net: {forward_count - backward_count}", (20, 120),
-                   cv2.FONT_HERSHEY_SIMPLEX, 1.0, text_color, 2)
+        count_texts = [
+            f"Forward: {forward_count}",
+            f"Backward: {backward_count}",
+            f"Net: {forward_count - backward_count}",
+        ]
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 1.0
+        thickness = 2
+        margin = 20
+        line_gap = 40
+        for i, text in enumerate(count_texts):
+            (text_w, _), _ = cv2.getTextSize(text, font, font_scale, thickness)
+            x = max(margin, canvas.shape[1] - text_w - margin)
+            y = margin + 20 + i * line_gap
+            cv2.putText(canvas, text, (x, y), font, font_scale, text_color, thickness)
 
     def render_frame(self, frame: np.ndarray, filtered_result: list,
                      forward_count: int, backward_count: int) -> np.ndarray:
         canvas = frame.copy()
         self._draw_detections(canvas, filtered_result, forward_count, backward_count)
         return canvas
+
+    def _select_display_result(self, filtered_result: list) -> list:
+        """展示层只画当前帧命中的轨迹，计数逻辑仍使用完整跟踪结果。"""
+        if not self.tracker:
+            return filtered_result
+        track_state = getattr(self.tracker, "TrackState", None)
+        tracked_state = getattr(track_state, "Tracked", None)
+        active_ids = set()
+        for trk in getattr(self.tracker, "tracks", []):
+            if getattr(trk, "time_since_update", 0) != 0:
+                continue
+            if tracked_state is not None and getattr(trk, "state", None) != tracked_state:
+                continue
+            active_ids.add(getattr(trk, "track_id", None))
+        if not active_ids:
+            return []
+        return [item for item in filtered_result if item[0] in active_ids]
     
     def _cleanup_tracking_states(self, filtered_result: list):
         """
@@ -632,6 +667,7 @@ class DetectionEngine:
                     ocr_ms = (time.perf_counter() - t_ocr_start) * 1000
 
             self._update_counting_state(filtered_result)
+            display_result = self._select_display_result(filtered_result)
 
             draw_payload = None
             draw_ms = 0.0
@@ -639,13 +675,13 @@ class DetectionEngine:
                 canvas = frame
                 draw_payload = {
                     "frame": frame,
-                    "filtered_result": filtered_result,
+                    "filtered_result": display_result,
                     "forward_count": self.pos_count,
                     "backward_count": self.back_count,
                 }
             else:
                 t_draw_start = time.perf_counter()
-                canvas = self.render_frame(frame, filtered_result, self.pos_count, self.back_count)
+                canvas = self.render_frame(frame, display_result, self.pos_count, self.back_count)
                 draw_ms = (time.perf_counter() - t_draw_start) * 1000
 
             self.frame_count += 1

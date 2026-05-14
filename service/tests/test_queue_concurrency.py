@@ -63,8 +63,8 @@ async def submit_task(client: httpx.AsyncClient, base_url: str, task_id: str, vi
         "video_url": video_url,
         "config": {
             "ref_line": {
-                "point_a": [618, 766],
-                "point_b": [1720, 720]
+                "point_a": [0, 768],
+                "point_b": [1280, 768]
             },
             "positive_cross_direction": 1
         }

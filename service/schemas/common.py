@@ -80,3 +80,16 @@ class HealthResponse(BaseModel):
                 }
             }
         }
+
+
+class PingResponse(BaseModel):
+    """Ping接口响应模型"""
+
+    message: str = Field(default="pong", description="响应消息")
+
+
+class SimpleMessageResponse(BaseModel):
+    """简单消息响应模型"""
+
+    success: bool = Field(default=True, description="请求是否成功")
+    message: str = Field(description="响应消息")

@@ -76,8 +76,8 @@ class HistoryVideoRequest(BaseModel):
                 "video_url": "http://192.168.2.199/videos/sample.mp4",
                 "config": {
                     "ref_line": {
-                        "point_a": [618, 766],
-                        "point_b": [1720, 720]
+                        "point_a": [0, 768],
+                        "point_b": [1280, 768]
                     },
                     "positive_cross_direction": 1
                 }
@@ -102,6 +102,15 @@ class HistoryVideoResponse(BaseModel):
         }
 
 
+class HistoryTaskStatusResponse(BaseModel):
+    """历史视频任务状态响应模型"""
+
+    success: bool = Field(description="是否成功")
+    task_id: str = Field(description="任务ID")
+    status: str = Field(description="任务状态")
+    message: str = Field(description="响应消息")
+
+
 @router.post(
     "/process",
     response_model=HistoryVideoResponse,
@@ -112,7 +121,7 @@ class HistoryVideoResponse(BaseModel):
 async def process_history_video(
     request: HistoryVideoRequest,
     background_tasks: BackgroundTasks
-):
+) -> HistoryVideoResponse | JSONResponse:
     """
     处理历史视频文件
     
@@ -241,11 +250,12 @@ async def process_history_video(
 
 @router.get(
     "/status/{task_id}",
+    response_model=HistoryTaskStatusResponse,
     summary="查询任务状态",
     description="查询历史视频处理任务的状态",
     tags=["History Video"]
 )
-async def get_task_status(task_id: str):
+async def get_task_status(task_id: str) -> HistoryTaskStatusResponse:
     """
     查询任务状态（预留接口）
     
@@ -256,9 +266,9 @@ async def get_task_status(task_id: str):
         任务状态信息
     """
     # TODO: 实现任务状态查询功能
-    return {
-        "success": True,
-        "task_id": task_id,
-        "status": "processing",
-        "message": "任务状态查询功能开发中"
-    }
+    return HistoryTaskStatusResponse(
+        success=True,
+        task_id=task_id,
+        status="processing",
+        message="任务状态查询功能开发中",
+    )

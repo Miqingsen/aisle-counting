@@ -42,8 +42,8 @@ class ProgressWebSocketTester:
             "type": "start",
             "config": {
                 "ref_line": {
-                    "point_a": [618, 766],
-                    "point_b": [1720, 720]
+                    "point_a": [0, 768],
+                    "point_b": [1280, 768]
                 },
                 "positive_cross_direction": 1
             }

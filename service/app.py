@@ -4,13 +4,7 @@
 基于FastAPI构建的WebSocket视频流处理服务
 """
 
-import sys
 from pathlib import Path
-
-# 添加项目根目录到Python路径
-service_dir = Path(__file__).resolve().parent
-project_root = service_dir.parent
-sys.path.insert(0, str(project_root))
 
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,6 +15,7 @@ from contextlib import asynccontextmanager
 from service.core.config import settings
 from service.core.logger import get_logger
 from service.core.exceptions import ServiceException
+from service.core.url_builder import get_public_base_url, get_video_base_url
 from service.api.v1.router import api_router
 from service.utils.emergency_memory_guard import get_emergency_guard
 from service.api.v1.endpoints.video import stop_all_streams
@@ -34,8 +29,10 @@ async def lifespan(app: FastAPI):
     # 启动时执行
     logger.info("="*60)
     logger.info(f"启动 {settings.APP_NAME} v{settings.APP_VERSION}")
-    logger.info(f"服务地址: http://{settings.HOST}:{settings.PORT}")
-    logger.info(f"API文档: http://{settings.HOST}:{settings.PORT}/docs")
+    logger.info(f"服务监听: http://{settings.HOST}:{settings.PORT}")
+    logger.info(f"对外访问: {get_public_base_url()}")
+    logger.info(f"视频地址: {get_video_base_url()}")
+    logger.info(f"API文档: {get_public_base_url()}/docs")
     logger.info(f"调试模式: {settings.DEBUG}")
     logger.info("="*60)
     

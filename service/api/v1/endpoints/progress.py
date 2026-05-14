@@ -4,7 +4,11 @@
 """
 
 from fastapi import APIRouter, HTTPException
-from service.schemas.progress import ProgressResponse, TaskProgress
+from service.schemas.progress import (
+    AllTasksProgressData,
+    AllTasksProgressResponse,
+    ProgressResponse,
+)
 from service.utils.progress_manager import get_progress_manager
 from service.core.logger import get_logger
 
@@ -20,7 +24,7 @@ progress_mgr = get_progress_manager()
     summary="查询任务进度",
     description="查询指定任务的处理进度"
 )
-async def get_task_progress(task_id: str):
+async def get_task_progress(task_id: str) -> ProgressResponse:
     """
     查询任务进度
     
@@ -57,10 +61,11 @@ async def get_task_progress(task_id: str):
 
 @router.get(
     "/tasks/progress/all",
+    response_model=AllTasksProgressResponse,
     summary="查询所有任务进度",
     description="查询所有任务的进度(用于调试)"
 )
-async def get_all_tasks_progress():
+async def get_all_tasks_progress() -> AllTasksProgressResponse:
     """
     查询所有任务进度
     
@@ -80,19 +85,16 @@ async def get_all_tasks_progress():
             
             tasks_list.append(task_dict)
         
-        return {
-            "code": 200,
-            "message": "success",
-            "data": {
-                "total": len(all_tasks),
-                "tasks": tasks_list
-            }
-        }
+        return AllTasksProgressResponse(
+            code=200,
+            message="success",
+            data=AllTasksProgressData(total=len(all_tasks), tasks=tasks_list),
+        )
     
     except Exception as e:
         logger.error(f"查询所有任务进度失败: error={e}", exc_info=True)
-        return {
-            "code": 500,
-            "message": f"查询失败: {str(e)}",
-            "data": None
-        }
+        return AllTasksProgressResponse(
+            code=500,
+            message=f"查询失败: {str(e)}",
+            data=None,
+        )

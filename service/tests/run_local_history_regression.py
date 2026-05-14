@@ -101,8 +101,8 @@ def _counter_to_top_list(values: List[int]) -> List[Dict[str, int]]:
 def _make_default_config() -> Dict[str, Any]:
     return {
         "ref_line": {
-            "point_a": [480, 819],
-            "point_b": [1740, 766],
+            "point_a": [0, 768],
+            "point_b": [1280, 768],
             "positive_cross_direction": 1,
         }
     }
@@ -210,7 +210,6 @@ def _build_summary(
         "settings": {
             "USE_CROP_ONNX_DETECTOR": settings.USE_CROP_ONNX_DETECTOR,
             "HISTORY_INFERENCE_BATCH_SIZE": settings.HISTORY_INFERENCE_BATCH_SIZE,
-            "HISTORY_FRAME_QUEUE_MAXSIZE": settings.HISTORY_FRAME_QUEUE_MAXSIZE,
             "HISTORY_WRITER_QUEUE_MAXSIZE": settings.HISTORY_WRITER_QUEUE_MAXSIZE,
             "WARMUP_ENABLED": settings.WARMUP_ENABLED,
         },

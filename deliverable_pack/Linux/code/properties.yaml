@@ -36,8 +36,8 @@ filter:
 # 参考线设置
 # 定义画面中用于计数判断的参考线，两个点确定一条直线
 ref_line:
-  point_a: [618, 766]                                   # 参考线起点坐标（x, y）
-  point_b: [1720, 720]                                  # 参考线终点坐标（x, y）
+  point_a: [0, 768]                                     # 参考线起点坐标（x, y），默认横跨1280检测画面
+  point_b: [1280, 768]                                  # 参考线终点坐标（x, y），y约为画面高度0.6处
   positive_cross_direction: null                        # 正向通过方向(此参数只能填'1'或'-1'或'null',null表示第一次穿过方向认为是正方向)
 # 正向和反向的判定逻辑: 设从参考点point_a指向point_b的向量为参考向量V_ref, 它将整个图像空间分为左右两部分
 # 当positive_cross_direction为1时，表示从V_ref的右侧到左侧为正方向

@@ -12,18 +12,29 @@ import argparse
 from pathlib import Path
 import json
 import websockets
-import base64
 
 
 class RealtimeStreamTester:
     def __init__(self, server_url="ws://localhost:8000", stream_id="test_stream"):
         self.server_url = f"{server_url}/api/v1/video/ws/video/{stream_id}"
         self.stream_id = stream_id
+        self.task_id = None
         self.ws = None
         self.stats_received = []
         self.frames_sent = 0
         self.frames_received = 0
         self.start_time = None
+        self.send_phase_start = None
+        self.send_phase_end = None
+
+    @staticmethod
+    def _stat_value(stats, snake_name, camel_name=None, default=0):
+        """兼容服务端 snake_case 字段和旧测试脚本 camelCase 字段。"""
+        if snake_name in stats:
+            return stats.get(snake_name, default)
+        if camel_name and camel_name in stats:
+            return stats.get(camel_name, default)
+        return default
         
     async def connect(self):
         """连接到WebSocket服务"""
@@ -51,21 +62,27 @@ class RealtimeStreamTester:
             print(f"❌ 连接失败: {e}")
             return False
     
-    async def send_start_message(self, config=None):
+    async def send_start_message(self, config=None, task_id=None):
         """发送启动消息"""
         if config is None:
             config = {
                 "video_format": "jpeg",
                 "enable_tracking": True,
-                "confidence_threshold": 0.5
+                "confidence_threshold": 0.5,
+                "decoder": "service",
+                "need_realtime_video": False,
+                "need_record_video": True,
+                "output_mode": "standard",
             }
         
         message = {
             "type": "start",
-            "data": config
+            "config": config
         }
+        if task_id is not None:
+            message["taskId"] = task_id
         
-        print(f"📤 发送启动消息: {config}")
+        print(f"📤 发送启动消息: {message}")
         await self.ws.send(json.dumps(message))
         
         # 等待响应
@@ -75,6 +92,17 @@ class RealtimeStreamTester:
         
         if resp_data.get("type") == "status" and resp_data.get("data", {}).get("status") == "started":
             print("✅ 服务已启动")
+            data = resp_data.get("data", {})
+            play_url = data.get("playUrl") or data.get("flvUrl") or ""
+            rtmp_url = data.get("rtmpUrl") or data.get("streamOutput") or ""
+            if play_url:
+                print(f"🎞️ HTTP-FLV播放地址: {play_url}")
+            if rtmp_url:
+                print(f"📡 RTMP推流地址: {rtmp_url}")
+            if task_id is not None:
+                print(f"📨 已请求服务端开始回调预览地址: taskId={task_id}, viewUrl={play_url}")
+            else:
+                print("ℹ️ 未传--task-id，本地压测不会向平台回调预览地址")
             self.start_time = time.time()
             return True
         else:
@@ -90,6 +118,64 @@ class RealtimeStreamTester:
         # 发送二进制帧
         await self.ws.send(frame_bytes)
         self.frames_sent += 1
+
+    async def send_packet(self, packet: bytes):
+        """发送一包平台H.264/H.265 Annex-B数据。"""
+        await self.ws.send(packet)
+        self.frames_sent += 1
+
+    def _make_receive_task(self):
+        async def receive_loop():
+            while True:
+                frame_data, stats = await self.receive_frame(timeout=10.0)
+                if frame_data is None and stats is None:
+                    break
+                if stats:
+                    print(f"📊 统计: 帧号={self._stat_value(stats, 'frame_count', 'frameCount')}, "
+                          f"前向={self._stat_value(stats, 'forward_count', 'forwardCount')}, "
+                          f"后向={self._stat_value(stats, 'backward_count', 'backwardCount')}, "
+                          f"净={self._stat_value(stats, 'net_count', 'netCount')}, "
+                          f"task_id={self._stat_value(stats, 'taskId', 'task_id', 'N/A')}")
+        return asyncio.create_task(receive_loop())
+
+    async def request_stats_once(self, timeout=3.0):
+        """主动请求一次当前统计，返回收到的stats。"""
+        await self.ws.send(json.dumps({"type": "get_stats", "data": {}}))
+        deadline = time.perf_counter() + timeout
+        while time.perf_counter() < deadline:
+            remaining = max(0.1, deadline - time.perf_counter())
+            frame_data, stats = await self.receive_frame(timeout=min(remaining, 1.0))
+            if stats is not None:
+                return stats
+            if frame_data is not None:
+                continue
+            break
+        return None
+
+    async def wait_for_processed_frames(self, target_frames, timeout=15.0, poll_interval=0.5):
+        """等待服务端处理帧数追上发送数，并补齐最终统计快照。"""
+        if target_frames <= 0:
+            return None
+        deadline = time.perf_counter() + timeout
+        latest_stats = None
+        last_frame_count = -1
+        stable_polls = 0
+        while time.perf_counter() < deadline:
+            stats = await self.request_stats_once(timeout=2.0)
+            if stats:
+                latest_stats = stats
+                frame_count = int(self._stat_value(stats, "frame_count", "frameCount") or 0)
+                if frame_count >= target_frames:
+                    return latest_stats
+                if frame_count == last_frame_count:
+                    stable_polls += 1
+                    if stable_polls >= 3:
+                        return latest_stats
+                else:
+                    last_frame_count = frame_count
+                    stable_polls = 0
+            await asyncio.sleep(poll_interval)
+        return latest_stats
     
     async def receive_frame(self, timeout=5.0):
         """接收处理后的帧"""
@@ -141,7 +227,7 @@ class RealtimeStreamTester:
             await self.ws.close()
             print("🔌 连接已关闭")
     
-    async def test_with_video(self, video_path, max_frames=None, send_interval=0.04):
+    async def test_with_video(self, video_path, max_frames=None, send_interval=0.04, task_id=None):
         """
         使用视频文件测试
         
@@ -172,24 +258,11 @@ class RealtimeStreamTester:
             return
         
         # 启动服务
-        if not await self.send_start_message():
+        if not await self.send_start_message(task_id=task_id):
             await self.close()
             return
         
-        # 创建接收任务
-        async def receive_loop():
-            while True:
-                frame_data, stats = await self.receive_frame(timeout=10.0)
-                if frame_data is None and stats is None:
-                    break
-                
-                if stats:
-                    print(f"📊 统计: 帧号={stats.get('frameCount', 0)}, "
-                          f"前向={stats.get('forwardCount', 0)}, "
-                          f"后向={stats.get('backwardCount', 0)}, "
-                          f"task_id={stats.get('taskId', 'N/A')}")
-        
-        receive_task = asyncio.create_task(receive_loop())
+        receive_task = self._make_receive_task()
         
         # 发送帧
         frame_count = 0
@@ -245,7 +318,7 @@ class RealtimeStreamTester:
         # 打印总结
         self.print_summary()
     
-    async def test_with_synthetic_frames(self, num_frames=300, width=1920, height=1080, send_interval=0.04):
+    async def test_with_synthetic_frames(self, num_frames=300, width=1920, height=1080, send_interval=0.04, task_id=None):
         """
         使用合成帧测试
         
@@ -266,23 +339,11 @@ class RealtimeStreamTester:
             return
         
         # 启动服务
-        if not await self.send_start_message():
+        if not await self.send_start_message(task_id=task_id):
             await self.close()
             return
         
-        # 创建接收任务
-        async def receive_loop():
-            while True:
-                frame_data, stats = await self.receive_frame(timeout=10.0)
-                if frame_data is None and stats is None:
-                    break
-                
-                if stats:
-                    print(f"📊 统计: 帧号={stats.get('frameCount', 0)}, "
-                          f"前向={stats.get('forwardCount', 0)}, "
-                          f"后向={stats.get('backwardCount', 0)}")
-        
-        receive_task = asyncio.create_task(receive_loop())
+        receive_task = self._make_receive_task()
         
         # 发送合成帧
         try:
@@ -329,6 +390,82 @@ class RealtimeStreamTester:
         
         # 打印总结
         self.print_summary()
+
+    async def test_with_platform_samples(self, samples_dir, max_frames=None, send_interval=0.04, task_id=None):
+        """使用平台采集的H.264/H.265 Annex-B包测试生产实时链路。"""
+        samples_path = Path(samples_dir)
+        files = sorted(samples_path.glob("platform_frame_*_h264_or_h265_annexb.bin"))
+        if max_frames:
+            files = files[:max_frames]
+        if not files:
+            print(f"❌ 没有找到平台样本: {samples_path}/platform_frame_*_h264_or_h265_annexb.bin")
+            return
+
+        print(f"\n📦 平台样本实时测试:")
+        print(f"  样本目录: {samples_path}")
+        print(f"  样本数: {len(files)}")
+        print(f"  发送间隔: {send_interval}秒 (模拟{1/send_interval:.1f} FPS)")
+        print()
+
+        if not await self.connect():
+            return
+
+        config = {
+            "decoder": "ffmpeg",
+            "need_realtime_video": False,
+            "need_record_video": True,
+            "output_mode": "standard",
+        }
+        if not await self.send_start_message(config=config, task_id=task_id):
+            await self.close()
+            return
+
+        receive_task = self._make_receive_task()
+        try:
+            send_started = time.perf_counter()
+            self.send_phase_start = send_started
+            for idx, path in enumerate(files, start=1):
+                await self.send_packet(path.read_bytes())
+                if idx % 50 == 0:
+                    elapsed = time.time() - self.start_time
+                    fps_actual = idx / elapsed if elapsed > 0 else 0
+                    print(f"⏱️  已发送: {idx}包, "
+                          f"已接收JPEG: {self.frames_received}帧, "
+                          f"实际发送FPS: {fps_actual:.1f}, "
+                          f"耗时: {elapsed:.1f}秒")
+                next_send_at = send_started + idx * send_interval
+                sleep_s = next_send_at - time.perf_counter()
+                if sleep_s > 0:
+                    await asyncio.sleep(sleep_s)
+            self.send_phase_end = time.perf_counter()
+        except Exception as e:
+            self.send_phase_end = time.perf_counter()
+            print(f"❌ 发送过程出错: {e}")
+
+        print("\n⏳ 等待接收剩余统计...")
+        try:
+            await asyncio.wait_for(receive_task, timeout=5.0)
+        except asyncio.TimeoutError:
+            receive_task.cancel()
+            await asyncio.gather(receive_task, return_exceptions=True)
+
+        print("🔎 主动请求最终统计...")
+        latest_stats = await self.wait_for_processed_frames(len(files), timeout=15.0)
+        if latest_stats:
+            frame_count = self._stat_value(latest_stats, "frame_count", "frameCount")
+            print(f"📌 最终快照: 帧号={frame_count}, "
+                  f"前向={self._stat_value(latest_stats, 'forward_count', 'forwardCount')}, "
+                  f"后向={self._stat_value(latest_stats, 'backward_count', 'backwardCount')}, "
+                  f"净={self._stat_value(latest_stats, 'net_count', 'netCount')}")
+
+        try:
+            await self.send_stop_message()
+            await asyncio.sleep(1)
+        except Exception:
+            pass
+
+        await self.close()
+        self.print_summary()
     
     def print_summary(self):
         """打印测试总结"""
@@ -339,20 +476,29 @@ class RealtimeStreamTester:
         print("=" * 60)
         print(f"总耗时: {elapsed:.2f}秒")
         print(f"发送帧数: {self.frames_sent}")
-        print(f"接收帧数: {self.frames_received}")
-        print(f"丢帧数: {self.frames_sent - self.frames_received}")
-        print(f"平均发送FPS: {self.frames_sent / elapsed if elapsed > 0 else 0:.2f}")
+        print(f"接收帧数(WebSocket JPEG): {self.frames_received}")
+        print(f"未回传JPEG帧数: {self.frames_sent - self.frames_received}")
+        send_elapsed = 0.0
+        if self.send_phase_start is not None and self.send_phase_end is not None:
+            send_elapsed = self.send_phase_end - self.send_phase_start
+        if send_elapsed > 0:
+            print(f"发送阶段耗时: {send_elapsed:.2f}秒")
+            print(f"平均发送FPS(发送阶段): {self.frames_sent / send_elapsed:.2f}")
+        else:
+            print(f"平均发送FPS: {self.frames_sent / elapsed if elapsed > 0 else 0:.2f}")
         print(f"平均接收FPS: {self.frames_received / elapsed if elapsed > 0 else 0:.2f}")
         print(f"收到统计信息次数: {len(self.stats_received)}")
         
         if self.stats_received:
             last_stats = self.stats_received[-1]
+            net_count = self._stat_value(last_stats, 'net_count', 'netCount')
             print(f"\n最终统计:")
-            print(f"  帧数: {last_stats.get('frameCount', 0)}")
-            print(f"  前向计数: {last_stats.get('forwardCount', 0)}")
-            print(f"  后向计数: {last_stats.get('backwardCount', 0)}")
-            print(f"  总追踪数: {last_stats.get('totalTracked', 0)}")
-            print(f"  task_id: {last_stats.get('taskId', 'N/A')}")
+            print(f"  帧数: {self._stat_value(last_stats, 'frame_count', 'frameCount')}")
+            print(f"  前向计数: {self._stat_value(last_stats, 'forward_count', 'forwardCount')}")
+            print(f"  后向计数: {self._stat_value(last_stats, 'backward_count', 'backwardCount')}")
+            print(f"  净计数: {net_count}")
+            print(f"  平台回调countActual: {net_count}")
+            print(f"  task_id: {self._stat_value(last_stats, 'taskId', 'task_id', 'N/A')}")
         
         print("=" * 60)
 
@@ -361,9 +507,11 @@ async def main():
     parser = argparse.ArgumentParser(description="实时点数服务测试")
     parser.add_argument("--server", default="ws://localhost:8000", help="服务器地址")
     parser.add_argument("--stream-id", default="test_stream", help="流ID")
-    parser.add_argument("--mode", choices=["video", "synthetic"], default="synthetic",
-                       help="测试模式: video(使用视频文件) 或 synthetic(合成帧)")
+    parser.add_argument("--task-id", help="平台任务ID；传数字时会用于预览地址和完成回调")
+    parser.add_argument("--mode", choices=["video", "synthetic", "samples"], default="synthetic",
+                       help="测试模式: video(JPEG视频帧), synthetic(合成JPEG帧), samples(平台H264/H265包)")
     parser.add_argument("--video", help="视频文件路径(mode=video时必需)")
+    parser.add_argument("--samples-dir", help="平台样本目录(mode=samples时必需)")
     parser.add_argument("--frames", type=int, default=300, help="最大帧数")
     parser.add_argument("--fps", type=float, default=25.0, help="模拟FPS")
     parser.add_argument("--width", type=int, default=1920, help="合成帧宽度")
@@ -384,14 +532,30 @@ async def main():
             print(f"❌ 视频文件不存在: {args.video}")
             return
         
-        await tester.test_with_video(args.video, max_frames=args.frames, send_interval=send_interval)
+        await tester.test_with_video(
+            args.video,
+            max_frames=args.frames,
+            send_interval=send_interval,
+            task_id=args.task_id,
+        )
+    elif args.mode == "samples":
+        if not args.samples_dir:
+            print("❌ mode=samples时必须指定--samples-dir参数")
+            return
+        await tester.test_with_platform_samples(
+            args.samples_dir,
+            max_frames=args.frames,
+            send_interval=send_interval,
+            task_id=args.task_id,
+        )
     
     else:  # synthetic
         await tester.test_with_synthetic_frames(
             num_frames=args.frames,
             width=args.width,
             height=args.height,
-            send_interval=send_interval
+            send_interval=send_interval,
+            task_id=args.task_id,
         )
 
 

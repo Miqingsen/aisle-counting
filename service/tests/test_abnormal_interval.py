@@ -39,8 +39,8 @@ async def test_interval_filtering():
         
         test_config = {
             "ref_line": {
-                "point_a": [480, 819],
-                "point_b": [1740, 766],
+                "point_a": [0, 768],
+                "point_b": [1280, 768],
                 "positive_cross_direction": 1
             }
         }
@@ -145,8 +145,8 @@ async def test_max_limit():
         
         test_config = {
             "ref_line": {
-                "point_a": [480, 819],
-                "point_b": [1740, 766],
+                "point_a": [0, 768],
+                "point_b": [1280, 768],
                 "positive_cross_direction": 1
             }
         }

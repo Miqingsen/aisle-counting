@@ -33,8 +33,8 @@ async def test_with_real_video(video_url: str, task_id: str = "test_real_video")
         # 配置参考线(使用默认配置)
         test_config = {
             "ref_line": {
-                "point_a": [480, 819],
-                "point_b": [1740, 766],
+                "point_a": [0, 768],
+                "point_b": [1280, 768],
                 "positive_cross_direction": 1
             }
         }

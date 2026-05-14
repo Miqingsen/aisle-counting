@@ -49,6 +49,7 @@ def setup_logger(
         配置好的日志记录器
     """
     logger = logging.getLogger(name)
+    logger.propagate = False
     
     # 如果已经配置过，直接返回
     if logger.handlers:
