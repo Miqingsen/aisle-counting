@@ -202,14 +202,20 @@ class YoloOnnxCropDetector:
         return img, (frame.shape[:2], x_off, y_off, crop_side, model_input_size), preprocess_profile
 
     def preprocess_batch(self, frames, use_1280=None):
-        preprocessed = []
+        batch_size = len(frames)
         metas = []
         profile_sum = {
             "crop_ms": 0.0, "resize_ms": 0.0, "cvt_ms": 0.0,
             "transpose_ms": 0.0, "norm_ms": 0.0, "blob_ms": 0.0, "pre_ms": 0.0,
         }
         _, _, _, _, model_input_size, _ = self._get_session_bundle(use_1280)
-        for frame in frames:
+        if batch_size <= 0:
+            return np.empty((0, 3, 0, 0), dtype=np.float32), metas, profile_sum
+
+        batch_tensor = np.empty((batch_size, 3, model_input_size, model_input_size), dtype=np.float32)
+        inv_255 = np.float32(1.0 / 255.0)
+
+        for idx, frame in enumerate(frames):
             h, w = frame.shape[:2]
             if h == model_input_size and w == model_input_size:
                 t_crop_start = time.perf_counter()
@@ -219,15 +225,25 @@ class YoloOnnxCropDetector:
                 t_crop_start = time.perf_counter()
                 cropped, x_off, y_off, crop_side = self._center_crop(frame)
                 t_crop_end = time.perf_counter()
-            img, profile = self._preprocess_no_blob(cropped, model_input_size)
-            preprocessed.append(img)
+
+            t0 = time.perf_counter()
+            if cropped.shape[0] == model_input_size and cropped.shape[1] == model_input_size:
+                img = cropped
+            else:
+                img = cv2.resize(cropped, (model_input_size, model_input_size), interpolation=cv2.INTER_LINEAR)
+            t1 = time.perf_counter()
+
+            t2 = time.perf_counter()
+            out = batch_tensor[idx]
+            np.multiply(img[:, :, 2], inv_255, out=out[0], casting="unsafe")
+            np.multiply(img[:, :, 1], inv_255, out=out[1], casting="unsafe")
+            np.multiply(img[:, :, 0], inv_255, out=out[2], casting="unsafe")
+            t3 = time.perf_counter()
+
             metas.append((frame.shape[:2], x_off, y_off, crop_side, model_input_size))
             profile_sum["crop_ms"] += (t_crop_end - t_crop_start) * 1000
-            for k in ("resize_ms", "cvt_ms", "transpose_ms", "norm_ms"):
-                profile_sum[k] += profile[k]
-        if not preprocessed:
-            return np.empty((0, 3, 0, 0), dtype=np.float32), metas, profile_sum
-        batch_tensor = np.stack(preprocessed, axis=0)
+            profile_sum["resize_ms"] += (t1 - t0) * 1000
+            profile_sum["norm_ms"] += (t3 - t2) * 1000
         profile_sum["blob_ms"] = 0.0
         profile_sum["pre_ms"] = sum(profile_sum[k] for k in ("resize_ms", "cvt_ms", "transpose_ms", "norm_ms", "blob_ms"))
         return batch_tensor, metas, profile_sum

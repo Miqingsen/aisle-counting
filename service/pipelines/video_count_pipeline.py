@@ -15,6 +15,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from statistics import mean
 from typing import Any, Callable, Optional
@@ -322,6 +323,12 @@ def prepare_preprocessed_batch(service, frames: list[np.ndarray]):
     return prepared_frames, batch_tensor, metas, pre_profile_sum, True
 
 
+def timed_prepare_preprocessed_batch(service, frames: list[np.ndarray]):
+    t0 = time.perf_counter()
+    result = prepare_preprocessed_batch(service, frames)
+    return result, (time.perf_counter() - t0) * 1000.0
+
+
 def center_crop_to_size(frame: np.ndarray, width: int, height: int) -> tuple[np.ndarray, dict[str, Any]]:
     h, w = frame.shape[:2]
     side = min(w, h)
@@ -558,6 +565,147 @@ def ffmpeg_record_thread_worker(
                 proc.wait()
 
 
+def pyav_record_thread_worker(
+    cfg: OptimizedPipelineConfig,
+    service,
+    record_q: queue.Queue,
+    timers: StageTimer,
+    counters: dict[str, Any],
+) -> None:
+    container = None
+    stream = None
+    render_pool = None
+    try:
+        try:
+            import av
+        except ImportError as exc:
+            raise RuntimeError("PyAV is required for history record writer") from exc
+
+        first_item = record_q.get()
+        if first_item is None:
+            return
+        pending_items = expand_record_items(first_item)
+        if not pending_items:
+            return
+
+        render_workers = max(1, int(cfg.record_render_workers or 1))
+        if render_workers > 1:
+            render_pool = ThreadPoolExecutor(max_workers=render_workers, thread_name_prefix="RecordRender")
+        counters["record_render_workers"] = render_workers
+
+        def timed_render(item):
+            t0 = time.perf_counter()
+            frame = render_record_item(service, item)
+            timers.add("record_render", (time.perf_counter() - t0) * 1000.0)
+            return frame
+
+        first_frame = timed_render(pending_items[0])
+
+        height, width = first_frame.shape[:2]
+        counters["record_output_width"] = width
+        counters["record_output_height"] = height
+        output_dir = Path(settings.VIDEO_OUTPUT_DIR)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        owner_id = getattr(service, "stream_id", getattr(service, "task_id", "optimized"))
+        output_path = output_dir / f"{owner_id}_{timestamp}_pyav_record.mp4"
+        counters["pyav_record_output"] = str(output_path)
+
+        record_fps = Fraction(str(cfg.fps)).limit_denominator(1000)
+        container = av.open(str(output_path), mode="w")
+        stream = container.add_stream(cfg.record_codec, rate=record_fps)
+        stream.width = width
+        stream.height = height
+        stream.pix_fmt = "yuv420p"
+        stream.options = {
+            "preset": cfg.record_preset,
+            "crf": str(cfg.record_crf),
+            "profile": "main",
+            "g": str(max(1, int(float(cfg.fps) * 2))),
+        }
+
+        class ImmediateFuture:
+            def __init__(self, value):
+                self.value = value
+
+            def result(self):
+                return self.value
+
+        def submit_render(item):
+            if render_pool is not None:
+                return render_pool.submit(timed_render, item)
+            return ImmediateFuture(timed_render(item))
+
+        def submit_items(items, pending):
+            for one_item in items:
+                pending.append(submit_render(one_item))
+
+        def write_frame(frame):
+            t0 = time.perf_counter()
+            if frame.shape[0] != height or frame.shape[1] != width:
+                frame = cv2.resize(frame, (width, height))
+            av_frame = av.VideoFrame.from_ndarray(np.ascontiguousarray(frame), format="bgr24")
+            for packet in stream.encode(av_frame):
+                container.mux(packet)
+            timers.add("record_pyav_write", (time.perf_counter() - t0) * 1000.0)
+            counters["record_queued_frames"] = counters.get("record_queued_frames", 0) + 1
+
+        write_frame(first_frame)
+        pending = deque()
+        submit_items(pending_items[1:], pending)
+        end_seen = False
+        prefetch_limit = max(1, render_workers * 4)
+
+        while True:
+            while not end_seen and len(pending) < prefetch_limit:
+                try:
+                    item = record_q.get(block=not pending, timeout=0.05 if pending else None)
+                except queue.Empty:
+                    break
+                if item is None:
+                    end_seen = True
+                    break
+                submit_items(expand_record_items(item), pending)
+
+            if pending:
+                counters["record_render_pending"] = len(pending)
+                frame = pending.popleft().result()
+                write_frame(frame)
+                continue
+
+            if end_seen:
+                break
+
+        t0 = time.perf_counter()
+        for packet in stream.encode(None):
+            container.mux(packet)
+        container.close()
+        container = None
+        stream = None
+        timers.add("record_pyav_close", (time.perf_counter() - t0) * 1000.0)
+
+        url = build_video_url(output_path.name)
+        counters["pyav_record_url"] = url
+        if hasattr(service, "video_urls"):
+            service.video_urls.append(url)
+        if hasattr(service, "output_video_path"):
+            service.output_video_path = output_path
+    except Exception as e:
+        counters["record_worker_error"] = repr(e)
+        logger.error(f"optimized pyav record worker failed: {e}", exc_info=True)
+        raise
+    finally:
+        counters["record_worker_done"] = 1
+        if render_pool is not None:
+            render_pool.shutdown(wait=True, cancel_futures=True)
+        if container is not None:
+            with contextlib.suppress(Exception):
+                if stream is not None:
+                    for packet in stream.encode(None):
+                        container.mux(packet)
+                container.close()
+
+
 async def pre_worker(
     cfg: OptimizedPipelineConfig,
     service,
@@ -577,23 +725,31 @@ async def pre_worker(
         frames = [record["frame"] for record in batch_records]
         t0 = time.perf_counter()
         loop = asyncio.get_running_loop()
-        if pre_executor is not None:
-            prepared_frames, batch_tensor, metas, pre_profile_sum, use_1280 = await loop.run_in_executor(
+        if cfg.mode == "history":
+            prepared_frames, batch_tensor, metas, pre_profile_sum, use_1280 = prepare_preprocessed_batch(
+                service,
+                frames,
+            )
+        elif pre_executor is not None:
+            pre_result, pre_inner_ms = await loop.run_in_executor(
                 pre_executor,
-                prepare_preprocessed_batch,
+                timed_prepare_preprocessed_batch,
                 service,
                 frames,
             )
+            prepared_frames, batch_tensor, metas, pre_profile_sum, use_1280 = pre_result
         else:
-            prepared_frames, batch_tensor, metas, pre_profile_sum, use_1280 = await asyncio.to_thread(
-                prepare_preprocessed_batch,
+            pre_result, pre_inner_ms = await asyncio.to_thread(
+                timed_prepare_preprocessed_batch,
                 service,
                 frames,
             )
+            prepared_frames, batch_tensor, metas, pre_profile_sum, use_1280 = pre_result
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         per_frame = elapsed_ms / max(1, len(batch_records))
         counters["pre_completed"] = counters.get("pre_completed", 0) + len(batch_records)
         timers.add("pre_total", per_frame)
+        timers.add("pre_batch_frames", len(batch_records))
         crop_resize_ms = float((pre_profile_sum or {}).get("crop_resize_ms", 0.0) or 0.0)
         if crop_resize_ms > 0:
             timers.add("pre_crop_ms", crop_resize_ms / max(1, len(batch_records)))
@@ -601,6 +757,7 @@ async def pre_worker(
         for record in batch_records:
             timers.add("thread_pre", per_frame)
             timers.add("decode_pre_latency", (ready_at - record["thread_started"]) * 1000.0)
+        put_t0 = time.perf_counter()
         await pre_q.put(
             {
                 "records": batch_records,
@@ -612,6 +769,7 @@ async def pre_worker(
                 "pre_ready_at": ready_at,
             }
         )
+        timers.add("pre_put", (time.perf_counter() - put_t0) * 1000.0 / max(1, len(batch_records)))
         batch_records = []
 
     try:
@@ -786,6 +944,12 @@ async def process_tracking_item(
         "draw_ms": "draw_ms",
         "ocr_ms": "ocr_ms",
         "engine_total_ms": "infer_draw_ms",
+        "resize_ms": "resize_ms",
+        "cvt_ms": "cvt_ms",
+        "transpose_ms": "transpose_ms",
+        "norm_ms": "norm_ms",
+        "blob_ms": "blob_ms",
+        "yolo_crop_ms": "crop_ms",
     }.items():
         value = float(batch_profile.get(profile_key, 0.0) or 0.0)
         if value > 0:
@@ -1167,9 +1331,14 @@ async def final_worker(
                     f"decode_total_ms={decode_total_ms:.1f}",
                     f"read_ms={recent.get('decode_read', 0.0):.1f}",
                     f"convert_ms={recent.get('decode_convert', 0.0):.1f}",
+                    f"decode_put_ms={recent.get('decode_put', 0.0):.1f}",
                     f"pre_ms={recent.get('pre_total', 0.0):.1f}",
+                    f"pre_put_ms={recent.get('pre_put', 0.0):.1f}",
+                    f"pre_batch={recent.get('pre_batch_frames', 0.0):.1f}",
+                    f"wait_pre_input_ms={recent.get('wait_pre_input_q', 0.0):.1f}",
+                    f"decode_pre_latency_ms={recent.get('decode_pre_latency', 0.0):.1f}",
                     f"record_render_ms={recent.get('record_render', 0.0):.1f}",
-                    f"record_write_ms={recent.get('record_ffmpeg_write', 0.0):.1f}",
+                    f"record_write_ms={recent.get('record_pyav_write', recent.get('record_ffmpeg_write', 0.0)):.1f}",
                 ]
                 if recent.get("pre_crop_ms", 0.0) > 0:
                     ms_parts.append(f"pre_crop_ms={recent.get('pre_crop_ms', 0.0):.1f}")
@@ -1471,7 +1640,8 @@ async def pyav_history_video_producer(
 
     loop = asyncio.get_running_loop()
     container = None
-    frame_iter = None
+    packet_iter = None
+    frame_buffer: deque[Any] = deque()
 
     def open_container():
         opened = av.open(str(video_path))
@@ -1480,7 +1650,7 @@ async def pyav_history_video_producer(
             raise RuntimeError(f"no video stream found: {video_path}")
         stream = opened.streams.video[0]
         with contextlib.suppress(Exception):
-            stream.thread_type = "AUTO"
+            stream.thread_type = "FRAME"
         with contextlib.suppress(Exception):
             stream.codec_context.thread_count = max(1, int(cfg.decode_workers or 1))
         return opened, stream
@@ -1488,9 +1658,10 @@ async def pyav_history_video_producer(
     try:
         container, stream = await loop.run_in_executor(decode_executor, open_container)
         logger.info(
-            "[OptimizedPipeline] history pyav reader codec=%s threads=%s pre_workers=%s "
+            "[OptimizedPipeline] history pyav reader codec=%s thread_type=%s threads=%s pre_workers=%s "
             "pre_executor_workers=%s decode_batch=%s pre_batch=%s infer_batch=%s parallel_infer=%s",
             getattr(stream.codec_context, "name", "unknown"),
+            getattr(stream, "thread_type", ""),
             max(1, int(cfg.decode_workers or 1)),
             cfg.pre_workers,
             cfg.pre_executor_workers,
@@ -1499,20 +1670,25 @@ async def pyav_history_video_producer(
             cfg.infer_batch_size,
             cfg.parallel_infer_engines,
         )
-        frame_iter = container.decode(stream)
+        packet_iter = container.demux(stream)
 
         def read_convert_batch(batch_size: int, remaining: int):
-            assert frame_iter is not None
+            assert packet_iter is not None
             limit = batch_size if remaining <= 0 else min(batch_size, remaining)
             frames = []
             read_ms_total = 0.0
             convert_ms_total = 0.0
-            for _ in range(limit):
-                t0 = time.perf_counter()
-                av_frame = next(frame_iter, None)
-                read_ms_total += (time.perf_counter() - t0) * 1000.0
-                if av_frame is None:
-                    break
+            while len(frames) < limit:
+                while not frame_buffer:
+                    t0 = time.perf_counter()
+                    packet = next(packet_iter, None)
+                    if packet is None:
+                        read_ms_total += (time.perf_counter() - t0) * 1000.0
+                        return frames, read_ms_total, convert_ms_total
+                    decoded_frames = packet.decode()
+                    read_ms_total += (time.perf_counter() - t0) * 1000.0
+                    frame_buffer.extend(decoded_frames)
+                av_frame = frame_buffer.popleft()
                 t0 = time.perf_counter()
                 frame = av_frame.to_ndarray(format="bgr24")
                 convert_ms_total += (time.perf_counter() - t0) * 1000.0
@@ -1866,6 +2042,8 @@ async def run_optimized_pipeline(
                 "record_render_workers": counters.get("record_render_workers", 0),
                 "record_render_pending": counters.get("record_render_pending", 0),
                 "ffmpeg_record_output": counters.get("ffmpeg_record_output", ""),
+                "pyav_record_output": counters.get("pyav_record_output", ""),
+                "pyav_record_url": counters.get("pyav_record_url", ""),
                 "ffmpeg_record_stream_output": counters.get("ffmpeg_record_stream_output", ""),
                 "ffmpeg_record_stream_play_url": counters.get("ffmpeg_record_stream_play_url", ""),
             }
