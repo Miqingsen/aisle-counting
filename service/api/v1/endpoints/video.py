@@ -8,6 +8,7 @@ import asyncio
 import json
 import time
 import re
+from pathlib import Path
 from typing import Any, Dict, Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
@@ -54,6 +55,37 @@ def _task_stream_output(task_id: str, configured_output: str) -> str:
         return configured_output
     base = configured_output.rsplit("/", 1)[0]
     return f"{base}/{_safe_stream_name(task_id)}"
+
+
+def _configure_raw_packet_sampling(
+    stream_id: str,
+    task_id: str,
+    config: dict,
+    video_service: VideoProcessingService,
+) -> None:
+    enabled = bool(config.get("save_raw_packets", settings.REALTIME_SAVE_RAW_PACKETS))
+    video_service._raw_packet_sample_enabled = enabled
+    video_service._raw_packet_sample_count = 0
+    if not enabled:
+        video_service._raw_packet_sample_dir = ""
+        video_service._raw_packet_sample_limit = 0
+        return
+
+    limit = int(config.get("raw_packet_sample_limit", settings.REALTIME_RAW_PACKET_SAMPLE_LIMIT) or 0)
+    sample_root = Path(config.get("raw_packet_sample_dir", settings.REALTIME_RAW_PACKET_SAMPLE_DIR))
+    if not sample_root.is_absolute():
+        sample_root = settings.BASE_DIR / sample_root
+    sample_name = _safe_stream_name(str(task_id or stream_id))
+    sample_dir = sample_root / sample_name
+    sample_dir.mkdir(parents=True, exist_ok=True)
+
+    video_service._raw_packet_sample_dir = str(sample_dir)
+    video_service._raw_packet_sample_limit = limit
+    logger.info(
+        f"[RawPacketSample] enabled stream_id={stream_id}, task_id={task_id}, "
+        f"dir={sample_dir}, limit={limit if limit > 0 else 'unlimited'}"
+    )
+
 
 # 存储活动的WebSocket连接
 active_connections: Dict[str, WebSocket] = {}
@@ -128,7 +160,7 @@ async def video_stream_websocket(
     # 记录连接建立和配置信息
     logger.info(f"✅ WebSocket连接已建立: stream_id={stream_id}, "
                f"心跳: ping_interval={settings.WEBSOCKET_PING_INTERVAL}s / timeout={settings.WEBSOCKET_PING_TIMEOUT}s, "
-               f"空闲超时={idle_timeout}s, 最大连接={max_connection_time}s")
+               f"空闲超时={idle_timeout}s, 最大连接={'不限制' if max_connection_time <= 0 else str(max_connection_time) + 's'}")
     
     try:
         # 发送连接成功消息
@@ -147,7 +179,7 @@ async def video_stream_websocket(
                 current_time = asyncio.get_event_loop().time()
                 
                 # 检查连接总时长
-                if current_time - connection_start_time > max_connection_time:
+                if max_connection_time > 0 and current_time - connection_start_time > max_connection_time:
                     logger.warning(f"连接时长超过限制({max_connection_time}秒)，主动断开: stream_id={stream_id}")
                     await send_error_message(websocket, "连接超时", f"连接时长超过{max_connection_time}秒")
                     break
@@ -249,7 +281,6 @@ async def video_stream_websocket(
                     # 正常处理视频帧
                     # 记录帧数据日志（只记录大小，不记录实际数据）
                     log_request("frame", stream_id, {"action": "receive_frame"}, size=len(frame_data))
-                    
                     await handle_video_frame(websocket, stream_id, frame_data, video_service, receive_timestamp)
                 
                 else:
@@ -377,6 +408,7 @@ async def handle_control_message(
             config = data.get("config", {})
             task_id = str(data.get("taskId") or config.get("taskId") or stream_id)
             video_service.task_id = task_id
+            _configure_raw_packet_sampling(stream_id, task_id, config, video_service)
 
             output_mode = config.get("output_mode", settings.REALTIME_OUTPUT_MODE)
             need_video = config.get("need_realtime_video", settings.REALTIME_NEED_VIDEO)
@@ -417,6 +449,8 @@ async def handle_control_message(
                     "rtmpUrl": stream_output if stream_output.startswith("rtmp://") else "",
                     "videoTransport": "http-flv" if play_url else ("rtmp" if stream_output else "websocket"),
                     "decoder": decoder,
+                    "rawPacketSampleDir": getattr(video_service, "_raw_packet_sample_dir", ""),
+                    "rawPacketSampleEnabled": bool(getattr(video_service, "_raw_packet_sample_enabled", False)),
                 }
             )
             await websocket.send_json(message.model_dump(mode='json'))

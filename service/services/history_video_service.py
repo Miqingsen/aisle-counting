@@ -532,9 +532,8 @@ class HistoryVideoService:
 
             logger.info(
                 f"[HistoryOptimizedPipeline] 启动统一优化流水线: task_id={self.task_id}, "
-                f"reader={getattr(settings, 'HISTORY_READER_BACKEND', 'opencv')}, "
+                f"reader=pyav, "
                 f"pre_workers={getattr(settings, 'HISTORY_PREPROCESS_WORKERS', 2)}, "
-                f"pre_executor_workers={getattr(settings, 'HISTORY_PREPROCESS_EXECUTOR_WORKERS', 2)}, "
                 f"pre_batch={getattr(settings, 'HISTORY_PREPROCESS_BATCH_SIZE', 1)}, "
                 f"infer_batch={settings.HISTORY_INFERENCE_BATCH_SIZE}, "
                 f"parallel_infer_engines={settings.HISTORY_PARALLEL_INFER_ENGINES}, "

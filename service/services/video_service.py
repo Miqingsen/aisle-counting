@@ -1355,7 +1355,7 @@ class VideoProcessingService:
                 now = asyncio.get_event_loop().time()
 
                 elapsed = now - self._pipeline_start_time
-                if elapsed > max_conn_time:
+                if max_conn_time > 0 and elapsed > max_conn_time:
                     logger.warning(
                         f"[Watchdog] 连接时长超限({elapsed:.0f}s > {max_conn_time}s), "
                         f"停止流水线: stream_id={self.stream_id}"

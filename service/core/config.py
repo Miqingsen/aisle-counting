@@ -92,15 +92,13 @@ class Settings(BaseSettings):
     OCR_ENABLED: bool = Field(default=False, description="是否启用遮挡场景OCR时间戳识别")
 
     # ==================== 异步流水线配置 ====================
-    HISTORY_READER_BACKEND: str = Field(default="pyav", description="历史视频reader: pyav/opencv/ffmpeg/opencv_fused")
-    HISTORY_DECODE_WORKERS: int = Field(default=4, description="历史任务解码线程数(pyav/ffmpeg)")
+    HISTORY_DECODE_WORKERS: int = Field(default=4, description="历史任务解码线程数")
     HISTORY_DECODE_BATCH_SIZE: int = Field(default=1, description="历史任务单次解码/读帧批大小")
     HISTORY_DECODE_QUEUE_MAXSIZE: int = Field(default=8, description="历史任务读帧/解码缓冲队列大小")
     HISTORY_PREPROCESS_QUEUE_MAXSIZE: int = Field(default=8, description="历史任务预处理缓冲队列大小")
     HISTORY_RESULT_QUEUE_MAXSIZE: int = Field(default=16, description="历史任务结果缓冲队列大小")
     HISTORY_WRITER_QUEUE_MAXSIZE: int = Field(default=32, description="历史任务写盘缓冲队列大小")
     HISTORY_PREPROCESS_WORKERS: int = Field(default=4, description="历史任务预处理worker数量")
-    HISTORY_PREPROCESS_EXECUTOR_WORKERS: int = Field(default=1, description="历史任务预处理线程池大小")
     HISTORY_PREPROCESS_BATCH_SIZE: int = Field(default=1, description="历史任务预处理批大小")
     HISTORY_INFERENCE_BATCH_SIZE: int = Field(default=8, description="历史任务批量推理批大小")
     HISTORY_PARALLEL_INFER_ENGINES: int = Field(default=4, description="历史任务并行推理引擎数量")
@@ -133,7 +131,7 @@ class Settings(BaseSettings):
     
     # ==================== WebSocket超时配置 ====================
     WEBSOCKET_IDLE_TIMEOUT: int = Field(default=43200, description="WebSocket空闲超时（秒），12小时")
-    WEBSOCKET_MAX_CONNECTION_TIME: int = Field(default=43200, description="WebSocket最大连接时长（秒），12小时")
+    WEBSOCKET_MAX_CONNECTION_TIME: int = Field(default=0, description="WebSocket最大连接时长（秒），0表示不限制")
     WEBSOCKET_PING_INTERVAL: int = Field(default=120, description="WebSocket心跳ping间隔（秒），2分钟")
     WEBSOCKET_PING_TIMEOUT: int = Field(default=600, description="WebSocket心跳超时（秒），10分钟")
     REALTIME_RECEIVE_LOG_EVERY_N: int = Field(default=0, description="实时链路接收帧日志频率，0表示关闭")
@@ -144,7 +142,7 @@ class Settings(BaseSettings):
     REALTIME_DECODER: str = Field(default="ffmpeg", description="实时解码器: ffmpeg/service")
     REALTIME_DECODE_WIDTH: int = Field(default=1280, description="实时ffmpeg解码输出宽度")
     REALTIME_DECODE_HEIGHT: int = Field(default=1280, description="实时ffmpeg解码输出高度")
-    REALTIME_FFMPEG_VF: str = Field(default="crop=1440:1440:560:0,scale=1280:1280", description="实时ffmpeg解码滤镜")
+    REALTIME_FFMPEG_VF: str = Field(default="crop=min(iw\\,ih):min(iw\\,ih):(iw-min(iw\\,ih))/2:(ih-min(iw\\,ih))/2,scale=1280:1280", description="实时ffmpeg解码滤镜")
     REALTIME_DECODE_TIMEOUT: float = Field(default=0.05, description="实时ffmpeg单帧解码等待秒数")
     REALTIME_DECODE_BATCH_SIZE: int = Field(default=1, description="实时任务单次解码批大小")
     REALTIME_RECV_QUEUE_SIZE: int = Field(default=16, description="实时接收/解码队列大小")
@@ -174,6 +172,9 @@ class Settings(BaseSettings):
     REALTIME_RECORD_STREAM_PLAY_BASE_URL: str = Field(default="", description="实时播放基础URL,例如 http://192.168.3.159:8080; 非空时由它拼接/live/task.flv")
     REALTIME_RECORD_STREAM_PLAY_URL: str = Field(default="", description="实时录制推流播放地址; 非空时优先作为playUrl/flvUrl回传")
     REALTIME_SAMPLE_WARMUP_FRAMES: int = Field(default=100, description="实时样本预热帧数")
+    REALTIME_SAVE_RAW_PACKETS: bool = Field(default=False, description="是否保存实时WebSocket收到的原始二进制包")
+    REALTIME_RAW_PACKET_SAMPLE_DIR: str = Field(default="tmp/platform_samples", description="实时原始二进制包保存目录")
+    REALTIME_RAW_PACKET_SAMPLE_LIMIT: int = Field(default=0, description="实时原始二进制包最多保存数量,0表示不限制")
     
     # ==================== 回调配置 ====================
     CALLBACK_URL_BETA: str = Field(

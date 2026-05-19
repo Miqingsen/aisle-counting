@@ -190,7 +190,7 @@ class OptimizedPipelineConfig:
     decoder: str = "ffmpeg"
     decode_width: int = 1280
     decode_height: int = 1280
-    ffmpeg_vf: str = "crop=1440:1440:560:0,scale=1280:1280"
+    ffmpeg_vf: str = "crop=min(iw\\,ih):min(iw\\,ih):(iw-min(iw\\,ih))/2:(ih-min(iw\\,ih))/2,scale=1280:1280"
     decode_timeout: float = 0.05
     decode_batch_size: int = 1
     pre_workers: int = 1
@@ -263,16 +263,15 @@ def realtime_config(service) -> OptimizedPipelineConfig:
 
 
 def history_config(service, fps: float = 25.0, max_frames: int = 0) -> OptimizedPipelineConfig:
-    history_reader_backend = getattr(settings, "HISTORY_READER_BACKEND", "pyav")
     return OptimizedPipelineConfig(
         mode="history",
-        decoder=history_reader_backend,
+        decoder="pyav",
         decode_width=settings.REALTIME_DECODE_WIDTH,
         decode_height=settings.REALTIME_DECODE_HEIGHT,
         decode_batch_size=getattr(settings, "HISTORY_DECODE_BATCH_SIZE", settings.HISTORY_INFERENCE_BATCH_SIZE),
         pre_workers=getattr(settings, "HISTORY_PREPROCESS_WORKERS", 2),
         decode_workers=getattr(settings, "HISTORY_DECODE_WORKERS", 2),
-        pre_executor_workers=getattr(settings, "HISTORY_PREPROCESS_EXECUTOR_WORKERS", 2),
+        pre_executor_workers=0,
         pre_batch_size=getattr(settings, "HISTORY_PREPROCESS_BATCH_SIZE", 1),
         infer_batch_size=settings.HISTORY_INFERENCE_BATCH_SIZE,
         parallel_dispatch_batch_size=settings.HISTORY_INFERENCE_BATCH_SIZE,
@@ -1373,6 +1372,32 @@ def decode_frame_payload(service, cfg: OptimizedPipelineConfig, ffmpeg_decoder, 
     return service._decode_frame(payload)
 
 
+def save_realtime_raw_packet_sample(service, payload: bytes) -> None:
+    if not bool(getattr(service, "_raw_packet_sample_enabled", False)):
+        return
+    limit = int(getattr(service, "_raw_packet_sample_limit", 0) or 0)
+    saved_count = int(getattr(service, "_raw_packet_sample_count", 0) or 0)
+    if limit > 0 and saved_count >= limit:
+        return
+    sample_dir_text = getattr(service, "_raw_packet_sample_dir", "")
+    if not sample_dir_text:
+        return
+    sample_dir = Path(sample_dir_text)
+    sample_dir.mkdir(parents=True, exist_ok=True)
+    saved_count += 1
+    service._raw_packet_sample_count = saved_count
+    path = sample_dir / f"platform_frame_{saved_count:06d}_h264_or_h265_annexb.bin"
+    path.write_bytes(payload)
+    if saved_count == 1 or saved_count % 100 == 0:
+        logger.info(
+            "[RawPacketSample] saved task_id=%s count=%s bytes=%s path=%s",
+            getattr(service, "task_id", ""),
+            saved_count,
+            len(payload),
+            path,
+        )
+
+
 async def realtime_receiver_producer(
     cfg: OptimizedPipelineConfig,
     service,
@@ -1413,6 +1438,7 @@ async def realtime_receiver_producer(
             if payload is None:
                 continue
 
+            await asyncio.to_thread(save_realtime_raw_packet_sample, service, payload)
             thread_started = time.perf_counter()
             receive_ts = time.time()
             loop = asyncio.get_running_loop()
@@ -1452,175 +1478,6 @@ async def realtime_receiver_producer(
         await control_q.put(None)
 
 
-async def fused_history_video_producer(
-    cfg: OptimizedPipelineConfig,
-    service,
-    video_path: Path,
-    pre_q: asyncio.Queue,
-    timers: StageTimer,
-    counters: dict[str, Any],
-    decode_executor: ThreadPoolExecutor,
-) -> None:
-    cap = cv2.VideoCapture(str(video_path))
-
-    def read_and_preprocess_batch(seq_start: int):
-        batch_records = []
-        batch_frames = []
-        read_ms_total = 0.0
-        while len(batch_frames) < max(1, cfg.decode_batch_size):
-            if cfg.max_frames > 0 and seq_start + len(batch_frames) > cfg.max_frames:
-                break
-            t0 = time.perf_counter()
-            ret, frame = cap.read()
-            read_ms_total += (time.perf_counter() - t0) * 1000.0
-            if not ret or frame is None:
-                break
-            if frame.shape[1] != cfg.decode_width or frame.shape[0] != cfg.decode_height:
-                t_crop = time.perf_counter()
-                frame, _ = center_crop_to_size(frame, cfg.decode_width, cfg.decode_height)
-                read_ms_total += (time.perf_counter() - t_crop) * 1000.0
-            seq = seq_start + len(batch_frames)
-            batch_records.append(
-                {
-                    "seq": seq,
-                    "index": seq,
-                    "raw_size": int(frame.nbytes),
-                    "receive_ts": time.time(),
-                    "thread_started": time.perf_counter(),
-                    "decode_ready_at": time.perf_counter(),
-                }
-            )
-            batch_frames.append(frame)
-        if not batch_frames:
-            return None, read_ms_total
-        t0 = time.perf_counter()
-        batch_tensor, metas, pre_profile_sum, use_1280 = prepare_preprocessed_batch(service, batch_frames)
-        pre_ms_total = (time.perf_counter() - t0) * 1000.0
-        return {
-            "records": batch_records,
-            "frames": batch_frames,
-            "batch_tensor": batch_tensor,
-            "metas": metas,
-            "pre_profile_sum": pre_profile_sum,
-            "use_1280": use_1280,
-            "pre_ready_at": time.perf_counter(),
-            "read_ms_total": read_ms_total,
-            "pre_ms_total": pre_ms_total,
-        }, read_ms_total
-
-    seq = 1
-    try:
-        if not cap.isOpened():
-            raise RuntimeError(f"failed to open local video: {video_path}")
-        backend = "unknown"
-        with contextlib.suppress(Exception):
-            backend = cap.getBackendName()
-        logger.info(
-            "[OptimizedPipeline] history fused reader backend=%s decode_batch=%s infer_batch=%s",
-            backend,
-            cfg.decode_batch_size,
-            cfg.infer_batch_size,
-        )
-        loop = asyncio.get_running_loop()
-        while True:
-            item, read_ms_total = await loop.run_in_executor(decode_executor, read_and_preprocess_batch, seq)
-            if item is None:
-                if read_ms_total > 0:
-                    counters["decode_failed"] = counters.get("decode_failed", 0) + 1
-                break
-            frame_count = len(item["frames"])
-            per_decode = item["read_ms_total"] / max(1, frame_count)
-            per_pre = item["pre_ms_total"] / max(1, frame_count)
-            counters["input"] = seq + frame_count - 1
-            counters["decoded"] = seq + frame_count - 1
-            counters["pre_completed"] = counters.get("pre_completed", 0) + frame_count
-            timers.add("decode", per_decode)
-            timers.add("pre_total", per_pre)
-            crop_resize_ms = float((item.get("pre_profile_sum") or {}).get("crop_resize_ms", 0.0) or 0.0)
-            if crop_resize_ms > 0:
-                timers.add("pre_crop_ms", crop_resize_ms / max(1, frame_count))
-            for split_item in split_preprocessed_item(item, cfg.infer_batch_size):
-                await pre_q.put(split_item)
-            seq += frame_count
-            if cfg.max_frames > 0 and seq > cfg.max_frames:
-                break
-    finally:
-        cap.release()
-        await pre_q.put(None)
-
-
-async def history_video_frame_producer(
-    cfg: OptimizedPipelineConfig,
-    service,
-    video_path: Path,
-    decode_q: asyncio.Queue,
-    timers: StageTimer,
-    counters: dict[str, Any],
-    decode_executor: ThreadPoolExecutor,
-) -> None:
-    """Replay-style local MP4 reader: read frames only, then let preprocess workers handle crop/resize."""
-    cap = cv2.VideoCapture(str(video_path))
-    try:
-        if not cap.isOpened():
-            raise RuntimeError(f"failed to open local video: {video_path}")
-        backend = "unknown"
-        with contextlib.suppress(Exception):
-            backend = cap.getBackendName()
-        logger.info(
-            "[OptimizedPipeline] history reader backend=%s pre_workers=%s pre_executor_workers=%s "
-            "pre_batch=%s infer_batch=%s parallel_infer=%s",
-            backend,
-            cfg.pre_workers,
-            cfg.pre_executor_workers,
-            cfg.pre_batch_size,
-            cfg.infer_batch_size,
-            cfg.parallel_infer_engines,
-        )
-        loop = asyncio.get_running_loop()
-        seq = 0
-        while True:
-            if cfg.max_frames > 0 and seq >= cfg.max_frames:
-                break
-            thread_started = time.perf_counter()
-            t0 = time.perf_counter()
-            ret, frame = await loop.run_in_executor(decode_executor, cap.read)
-            read_ms = (time.perf_counter() - t0) * 1000.0
-            timers.add("decode", read_ms)
-            if not ret or frame is None:
-                break
-            if frame.shape[1] != cfg.decode_width or frame.shape[0] != cfg.decode_height:
-                t0 = time.perf_counter()
-                frame, _ = await loop.run_in_executor(
-                    decode_executor,
-                    center_crop_to_size,
-                    frame,
-                    cfg.decode_width,
-                    cfg.decode_height,
-                )
-                timers.add("decode_crop_resize", (time.perf_counter() - t0) * 1000.0)
-
-            seq += 1
-            counters["input"] = seq
-            counters["decoded"] = seq
-            ready_at = time.perf_counter()
-            timers.add("thread_decode", (ready_at - thread_started) * 1000.0)
-            await decode_q.put(
-                {
-                    "seq": seq,
-                    "index": seq,
-                    "frame": frame,
-                    "raw_size": int(frame.nbytes),
-                    "receive_ts": time.time(),
-                    "thread_started": thread_started,
-                    "decode_ready_at": ready_at,
-                }
-            )
-    finally:
-        cap.release()
-        for _ in range(max(1, cfg.pre_workers)):
-            await decode_q.put(None)
-
-
 async def pyav_history_video_producer(
     cfg: OptimizedPipelineConfig,
     service,
@@ -1635,7 +1492,7 @@ async def pyav_history_video_producer(
         import av
     except ImportError as exc:
         raise RuntimeError(
-            "HISTORY_READER_BACKEND=pyav requires PyAV. Install service/requirements.txt first."
+            "History video processing requires PyAV. Install service/requirements.txt first."
         ) from exc
 
     loop = asyncio.get_running_loop()
@@ -1658,13 +1515,12 @@ async def pyav_history_video_producer(
     try:
         container, stream = await loop.run_in_executor(decode_executor, open_container)
         logger.info(
-            "[OptimizedPipeline] history pyav reader codec=%s thread_type=%s threads=%s pre_workers=%s "
-            "pre_executor_workers=%s decode_batch=%s pre_batch=%s infer_batch=%s parallel_infer=%s",
+            "[OptimizedPipeline] history pyav reader codec=%s thread_type=%s threads=%s "
+            "pre_workers=%s decode_batch=%s pre_batch=%s infer_batch=%s parallel_infer=%s",
             getattr(stream.codec_context, "name", "unknown"),
             getattr(stream, "thread_type", ""),
             max(1, int(cfg.decode_workers or 1)),
             cfg.pre_workers,
-            cfg.pre_executor_workers,
             cfg.decode_batch_size,
             cfg.pre_batch_size,
             cfg.infer_batch_size,
@@ -1747,124 +1603,6 @@ async def pyav_history_video_producer(
             await decode_q.put(None)
 
 
-async def ffmpeg_history_video_producer(
-    cfg: OptimizedPipelineConfig,
-    service,
-    video_path: Path,
-    decode_q: asyncio.Queue,
-    timers: StageTimer,
-    counters: dict[str, Any],
-    decode_executor: ThreadPoolExecutor,
-) -> None:
-    """Read local MP4 with ffmpeg and emit BGR frames to the normal decode queue."""
-    frame_size = int(cfg.decode_width) * int(cfg.decode_height) * 3
-    threads = max(1, int(getattr(cfg, "decode_workers", 1) or 1))
-    cmd = [
-        "ffmpeg",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-threads",
-        str(threads),
-        "-i",
-        str(video_path),
-        "-an",
-    ]
-    if cfg.ffmpeg_vf:
-        cmd.extend(["-vf", cfg.ffmpeg_vf])
-    elif cfg.decode_width > 0 and cfg.decode_height > 0:
-        cmd.extend(["-vf", f"scale={cfg.decode_width}:{cfg.decode_height}"])
-    cmd.extend(["-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"])
-    logger.info(
-        "[OptimizedPipeline] history ffmpeg reader threads=%s size=%sx%s vf=%s",
-        threads,
-        cfg.decode_width,
-        cfg.decode_height,
-        cfg.ffmpeg_vf or "",
-    )
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        bufsize=frame_size * 2,
-    )
-    seq = 0
-
-    def read_exact(size: int) -> bytes:
-        assert proc.stdout is not None
-        chunks = bytearray()
-        while len(chunks) < size:
-            chunk = proc.stdout.read(size - len(chunks))
-            if not chunk:
-                break
-            chunks.extend(chunk)
-        return bytes(chunks)
-
-    try:
-        while True:
-            if cfg.max_frames > 0 and seq >= cfg.max_frames:
-                break
-            thread_started = time.perf_counter()
-            t0 = time.perf_counter()
-            raw = await asyncio.get_running_loop().run_in_executor(decode_executor, read_exact, frame_size)
-            read_ms = (time.perf_counter() - t0) * 1000.0
-            if not raw:
-                break
-            if len(raw) != frame_size:
-                counters["decode_failed"] = counters.get("decode_failed", 0) + 1
-                logger.warning(
-                    "[OptimizedPipeline] ffmpeg reader got partial frame: bytes=%s expected=%s",
-                    len(raw),
-                    frame_size,
-                )
-                break
-            timers.add("decode", read_ms)
-            seq += 1
-            counters["input"] = seq
-            counters["decoded"] = seq
-            ready_at = time.perf_counter()
-            frame = np.frombuffer(raw, np.uint8).reshape((cfg.decode_height, cfg.decode_width, 3)).copy()
-            timers.add("thread_decode", (ready_at - thread_started) * 1000.0)
-            await decode_q.put(
-                {
-                    "seq": seq,
-                    "index": seq,
-                    "frame": frame,
-                    "raw_size": len(raw),
-                    "receive_ts": time.time(),
-                    "thread_started": thread_started,
-                    "decode_ready_at": ready_at,
-                }
-            )
-        if proc.stdout is not None:
-            with contextlib.suppress(Exception):
-                proc.stdout.close()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            proc.wait(timeout=2)
-        if proc.returncode not in (0, None):
-            stderr = b""
-            if proc.stderr is not None:
-                with contextlib.suppress(Exception):
-                    stderr = proc.stderr.read(4096)
-            raise RuntimeError(f"ffmpeg history reader failed with code {proc.returncode}: {stderr.decode(errors='ignore')}")
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=2)
-        if proc.poll() is None:
-            with contextlib.suppress(Exception):
-                proc.kill()
-        if proc.stderr is not None:
-            with contextlib.suppress(Exception):
-                proc.stderr.close()
-        for _ in range(max(1, cfg.pre_workers)):
-            await decode_q.put(None)
-
-
 async def drain_control_worker(service, websocket, control_q: asyncio.Queue) -> None:
     from service.schemas.video import WebSocketMessage
 
@@ -1937,18 +1675,12 @@ async def run_optimized_pipeline(
 
     extra_infer_engines: list[DetectionEngine] = []
     record_thread = None
-    fused_preproducer = cfg.mode == "history" and cfg.decoder == "opencv_fused"
-    if fused_preproducer:
-        producer_task = producer_factory(ordered_pre_q, timers, counters, decode_executor)
-        pre_tasks = []
-        pre_order_task = None
-    else:
-        producer_task = producer_factory(decode_q, timers, counters, decode_executor)
-        pre_tasks = [
-            asyncio.create_task(pre_worker(cfg, service, decode_q, pre_q, timers, counters, pre_executor, i))
-            for i in range(max(1, cfg.pre_workers))
-        ]
-        pre_order_task = asyncio.create_task(pre_order_worker(cfg, pre_q, ordered_pre_q, timers))
+    producer_task = producer_factory(decode_q, timers, counters, decode_executor)
+    pre_tasks = [
+        asyncio.create_task(pre_worker(cfg, service, decode_q, pre_q, timers, counters, pre_executor, i))
+        for i in range(max(1, cfg.pre_workers))
+    ]
+    pre_order_task = asyncio.create_task(pre_order_worker(cfg, pre_q, ordered_pre_q, timers))
 
     dispatch_task = None
     infer_tasks: list[asyncio.Task] = []
@@ -2120,16 +1852,8 @@ async def run_history_video_pipeline(service, video_path: Path, fps: float, tota
     cfg = history_config(service, fps=fps, max_frames=total_frames)
 
     def make_producer(output_q, timers, counters, decode_executor):
-        if cfg.decoder == "ffmpeg":
-            producer = ffmpeg_history_video_producer
-        elif cfg.decoder == "pyav":
-            producer = pyav_history_video_producer
-        elif cfg.decoder == "opencv_fused":
-            producer = fused_history_video_producer
-        else:
-            producer = history_video_frame_producer
         return asyncio.create_task(
-            producer(cfg, service, video_path, output_q, timers, counters, decode_executor)
+            pyav_history_video_producer(cfg, service, video_path, output_q, timers, counters, decode_executor)
         )
 
     return await run_optimized_pipeline(cfg, service, make_producer)

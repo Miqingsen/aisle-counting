@@ -167,7 +167,7 @@ if __name__ == "__main__":
     # 解决: 完全禁用服务端主动ping,只响应客户端ping
     # 客户端负责心跳维护,服务端被动响应,避免超时断开
     uvicorn.run(
-        "app:app",
+        "service.app:app",
         host=settings.HOST,
         port=settings.PORT,
         workers=settings.WORKERS,
