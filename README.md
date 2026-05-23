@@ -31,7 +31,6 @@ service/pipelines/video_count_pipeline.py
 统一多阶段流水线
 + 中心裁剪 ONNX 检测器
 + 1280 输入尺寸
-+ 批量推理
 + 多推理引擎并行
 + ffmpeg 长驻录制 writer
 ```
@@ -41,7 +40,7 @@ service/pipelines/video_count_pipeline.py
 - 历史视频全帧点数，不靠跳帧换速度。
 - 历史视频默认 PyAV/libavcodec 解码。
 - 实时点数默认 ffmpeg 长驻解码，输出 1280x1280 BGR。
-- 历史和实时共用预处理、批量推理、有序跟踪、计数、录制 worker。
+- 历史和实时共用预处理、并行推理、有序跟踪、计数、录制 worker。
 - 实时 WebSocket 默认偏 `stats_only`，视频预览/留存走 ffmpeg writer、RTMP/HTTP-FLV 或最终 mp4。
 - 历史任务支持排队、进度查询、异常帧和回调。
 - 实时任务支持并发准入、emergency memory guard 和快速释放。
@@ -59,7 +58,7 @@ service/pipelines/video_count_pipeline.py
 | --- | --- | --- | --- |
 | 历史视频处理 | 服务层自管读帧、推理、写盘 | PyAV 解码 + 统一多阶段流水线 | 阶段职责清楚，便于定位瓶颈 |
 | 实时点数处理 | WebSocket 链路和历史链路分开维护 | WebSocket/RTSP 输入统一进 `video_count_pipeline` | 历史和实时共用优化成果 |
-| 推理 | 单链路批量能力有限 | batch 推理 + 多 `DetectionEngine` 并行 | 提升吞吐，保留有序跟踪计数 |
+| 推理 | 单链路批量能力有限 | 多 `DetectionEngine` 并行 | 提升吞吐，保留有序跟踪计数 |
 | 视频输出 | OpenCV 写盘、尾部转码、帧缓存压力大 | ffmpeg 长驻 writer，可本地录制/可选推流 | 减少主流程阻塞和尾部转码 |
 | 实时输出 | 容易把图像回传压在 WebSocket 上 | 默认 `stats_only`，视频走播放地址/录制文件 | 降低网络和编码压力 |
 | 稳定性 | emergency 偏“断连接” | 并发准入 + emergency guard + 服务实例快速释放 | 降低共享机器风险 |
@@ -157,8 +156,7 @@ POST /api/v1/history/process
 | 历史任务排队 | 已支持 |
 | 任务进度查询 | 已支持 |
 | 异常帧保存与回调 | 已支持 |
-| 中心裁剪 ONNX 检测器 | 已支持 |
-| 批量推理 | 已支持 |
+| 中心裁剪 ONNX 检测器 | 已支持 
 | 多推理引擎并行 | 已支持 |
 | ffmpeg 长驻录制 writer | 已支持 |
 | 实时 emergency 内存保护 | 已支持 |
