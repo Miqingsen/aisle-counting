@@ -141,7 +141,6 @@ POST /api/v1/history/process
 关键行为：
 
 - 历史任务保持全帧处理。
-- `HISTORY_INFERENCE_BATCH_SIZE=8`。
 - `HISTORY_PARALLEL_INFER_ENGINES=4`。
 - `HISTORY_FFMPEG_RECORD_WRITER=true`。
 - `need_video=false` 时跳过录制路径，仅计数。
