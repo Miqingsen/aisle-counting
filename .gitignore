@@ -68,3 +68,8 @@ Thumbs.db
 
 # 工具目录（暂不提交）
 tools/
+# Paddle OCR 大模型参数文件不进 Git，保留本地交付包即可
+deliverable_pack/Linux/paddle_digits_recognition_models/PP-OCRv5_server_det/inference.pdiparams
+deliverable_pack/Windows/paddle_digits_recognition_models/PP-OCRv5_server_det/inference.pdiparams
+deliverable_pack/Linux_with_TensorRT/paddle_digits_recognition_models/PP-OCRv5_server_det/inference.pdiparams
+

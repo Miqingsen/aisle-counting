@@ -15,6 +15,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 from statistics import mean
@@ -138,6 +139,102 @@ class PersistentFfmpegDecoder:
             self.proc.wait(timeout=2.0)
         except (subprocess.SubprocessError, OSError) as exc:
             logger.debug(f"ffmpeg decoder graceful close failed, killing process: {exc}")
+            self.proc.kill()
+            self.proc.wait()
+        self.proc = None
+        self.stdout_fd = None
+        self.output_buffer.clear()
+
+
+class RtspFfmpegFrameReader:
+    """Long-lived ffmpeg RTSP reader that outputs BGR frames."""
+
+    def __init__(
+        self,
+        stream_url: str,
+        width: int,
+        height: int,
+        vf: str = "",
+        rtsp_transport: str = "tcp",
+    ) -> None:
+        self.stream_url = stream_url
+        self.width = int(width)
+        self.height = int(height)
+        self.vf = vf or ""
+        self.rtsp_transport = rtsp_transport or "tcp"
+        self.frame_size = self.width * self.height * 3
+        self.proc: subprocess.Popen | None = None
+        self.stdout_fd: int | None = None
+        self.output_buffer = bytearray()
+
+    def start(self) -> None:
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-rtsp_transport",
+            self.rtsp_transport,
+            "-i",
+            self.stream_url,
+            "-an",
+        ]
+        if self.vf:
+            cmd.extend(["-vf", self.vf])
+        cmd.extend(["-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"])
+        self.proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            stdin=subprocess.DEVNULL,
+            bufsize=0,
+        )
+        if self.proc.stdout is None:
+            raise RuntimeError("failed to open ffmpeg RTSP stdout")
+        self.stdout_fd = self.proc.stdout.fileno()
+        os.set_blocking(self.stdout_fd, False)
+
+    def read(self, timeout_s: float = 1.0) -> np.ndarray | None:
+        if self.proc is None:
+            self.start()
+        assert self.proc is not None
+        assert self.stdout_fd is not None
+        if self.proc.poll() is not None:
+            stderr = b""
+            if self.proc.stderr is not None:
+                with contextlib.suppress(Exception):
+                    stderr = self.proc.stderr.read() or b""
+            raise RuntimeError(
+                f"ffmpeg RTSP reader exited with code {self.proc.returncode}: "
+                f"{stderr.decode(errors='replace') if stderr else ''}"
+            )
+        deadline = time.perf_counter() + max(0.001, float(timeout_s))
+        while len(self.output_buffer) < self.frame_size:
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                return None
+            readable, _, _ = select.select([self.stdout_fd], [], [], min(remaining, 0.05))
+            if not readable:
+                continue
+            try:
+                chunk = os.read(self.stdout_fd, max(self.frame_size - len(self.output_buffer), 65536))
+            except BlockingIOError:
+                continue
+            if not chunk:
+                return None
+            self.output_buffer.extend(chunk)
+        frame = bytes(self.output_buffer[: self.frame_size])
+        del self.output_buffer[: self.frame_size]
+        return np.frombuffer(frame, np.uint8).reshape((self.height, self.width, 3))
+
+    def close(self) -> None:
+        if self.proc is None:
+            return
+        try:
+            self.proc.terminate()
+            self.proc.wait(timeout=2.0)
+        except (subprocess.SubprocessError, OSError) as exc:
+            logger.debug(f"ffmpeg RTSP reader graceful close failed, killing process: {exc}")
             self.proc.kill()
             self.proc.wait()
         self.proc = None
@@ -283,7 +380,7 @@ def history_config(service, fps: float = 25.0, max_frames: int = 0) -> Optimized
         record_queue_size=settings.HISTORY_WRITER_QUEUE_MAXSIZE,
         output_mode="standard",
         need_video=False,
-        need_record=bool(service.need_video),
+        need_record=bool(getattr(service, "need_video", settings.HISTORY_NEED_VIDEO)),
         jpeg_quality=settings.REALTIME_JPEG_QUALITY,
         fps=settings.VIDEO_RECORD_FPS,
         ffmpeg_record_writer=settings.HISTORY_FFMPEG_RECORD_WRITER,
@@ -384,7 +481,9 @@ def ffmpeg_record_thread_worker(
     proc = None
     render_pool = None
     try:
+        t_get = time.perf_counter()
         first_item = record_q.get()
+        timers.add("record_get_wait", (time.perf_counter() - t_get) * 1000.0)
         if first_item is None:
             return
         pending_items = expand_record_items(first_item)
@@ -516,7 +615,9 @@ def ffmpeg_record_thread_worker(
         while True:
             while not end_seen and len(pending) < prefetch_limit:
                 try:
+                    t_get = time.perf_counter()
                     item = record_q.get(block=not pending, timeout=0.05 if pending else None)
+                    timers.add("record_get_wait", (time.perf_counter() - t_get) * 1000.0)
                 except queue.Empty:
                     break
                 if item is None:
@@ -526,8 +627,10 @@ def ffmpeg_record_thread_worker(
 
             if pending:
                 counters["record_render_pending"] = len(pending)
+                t_frame = time.perf_counter()
                 frame = pending.popleft().result()
                 write_frame(frame)
+                timers.add("record_frame_total", (time.perf_counter() - t_frame) * 1000.0)
                 continue
 
             if end_seen:
@@ -580,7 +683,9 @@ def pyav_record_thread_worker(
         except ImportError as exc:
             raise RuntimeError("PyAV is required for history record writer") from exc
 
+        t_get = time.perf_counter()
         first_item = record_q.get()
+        timers.add("record_get_wait", (time.perf_counter() - t_get) * 1000.0)
         if first_item is None:
             return
         pending_items = expand_record_items(first_item)
@@ -658,7 +763,9 @@ def pyav_record_thread_worker(
         while True:
             while not end_seen and len(pending) < prefetch_limit:
                 try:
+                    t_get = time.perf_counter()
                     item = record_q.get(block=not pending, timeout=0.05 if pending else None)
+                    timers.add("record_get_wait", (time.perf_counter() - t_get) * 1000.0)
                 except queue.Empty:
                     break
                 if item is None:
@@ -668,8 +775,10 @@ def pyav_record_thread_worker(
 
             if pending:
                 counters["record_render_pending"] = len(pending)
+                t_frame = time.perf_counter()
                 frame = pending.popleft().result()
                 write_frame(frame)
+                timers.add("record_frame_total", (time.perf_counter() - t_frame) * 1000.0)
                 continue
 
             if end_seen:
@@ -1011,9 +1120,13 @@ async def process_tracking_item(
     ready_at = time.perf_counter()
     if len(result_items) == 1:
         result_items[0]["result_ready_at"] = ready_at
+        t_put = time.perf_counter()
         await result_q.put(result_items[0])
+        timers.add("result_put_wait", (time.perf_counter() - t_put) * 1000.0)
     else:
+        t_put = time.perf_counter()
         await result_q.put({"type": "result_batch", "items": result_items, "result_ready_at": ready_at})
+        timers.add("result_put_wait", (time.perf_counter() - t_put) * 1000.0 / max(1, len(result_items)))
 
 
 async def infer_track_worker(
@@ -1150,6 +1263,7 @@ async def parallel_infer_worker(
         )
         elapsed_per = (time.perf_counter() - t0) * 1000.0 / max(1, len(frames))
         counters["infer_completed"] = counters.get("infer_completed", 0) + len(frames)
+        t_put = time.perf_counter()
         await infer_result_q.put(
             {
                 "seq": int(item["records"][0]["seq"]),
@@ -1161,6 +1275,7 @@ async def parallel_infer_worker(
                 "infer_ready_at": time.perf_counter(),
             }
         )
+        timers.add("infer_result_put_wait", (time.perf_counter() - t_put) * 1000.0 / max(1, len(frames)))
 
 
 async def ordered_track_worker(
@@ -1224,10 +1339,17 @@ async def final_worker(
                     service.frames.append(frame.copy())
             return
         payload = record_items[0] if len(record_items) == 1 else {"type": "record_batch", "items": record_items}
+        q_before = record_q.qsize()
+        t_put = time.perf_counter()
         await asyncio.to_thread(record_q.put, payload)
+        elapsed = (time.perf_counter() - t_put) * 1000.0 / max(1, len(record_items))
+        for _ in record_items:
+            timers.add("record_put_wait", elapsed)
+        counters["record_q_before_put"] = q_before
 
     try:
         while True:
+            t_final_start = time.perf_counter()
             item = await result_q.get()
             if item is None:
                 break
@@ -1238,32 +1360,8 @@ async def final_worker(
                 processed_frame = result_item["processed_frame"]
                 draw_payload = result_item.get("draw_payload")
                 stats = result_item["stats"]
-                enc_bytes = None
-                want_send = cfg.need_video and (
-                    cfg.output_mode == "standard"
-                    or (
-                        cfg.output_mode == "low_freq"
-                        and stats.frame_count % max(1, cfg.low_freq_interval) == 0
-                    )
-                )
-                if want_send:
-                    t0 = time.perf_counter()
-                    if processed_frame is None and draw_payload is not None:
-                        processed_frame = render_draw_payload(service, draw_payload)
-                    if processed_frame is not None:
-                        ok, buffer = cv2.imencode(
-                            ".jpg",
-                            processed_frame,
-                            [cv2.IMWRITE_JPEG_QUALITY, cfg.jpeg_quality],
-                        )
-                        if ok:
-                            enc_bytes = buffer.tobytes()
-                            counters["encoded_frames"] = counters.get("encoded_frames", 0) + 1
-                            counters["encoded_bytes"] = counters.get("encoded_bytes", 0) + len(enc_bytes)
-                    timers.add("jpeg_encode", (time.perf_counter() - t0) * 1000.0)
-
                 if send_callback is not None:
-                    result = send_callback(enc_bytes, stats)
+                    result = send_callback(None, stats)
                     if asyncio.iscoroutine(result):
                         await result
 
@@ -1280,6 +1378,7 @@ async def final_worker(
                 elapsed = (time.perf_counter() - t0) * 1000.0 / max(1, len(record_items))
                 for _ in record_items:
                     timers.add("record_buffer", elapsed)
+            timers.add("final_item_total", (time.perf_counter() - t_final_start) * 1000.0 / max(1, len(result_items)))
 
             if cfg.log_every > 0 and counters.get("finalized", 0) - last_log_finalized >= cfg.log_every:
                 now = time.perf_counter()
@@ -1338,13 +1437,28 @@ async def final_worker(
                     f"decode_pre_latency_ms={recent.get('decode_pre_latency', 0.0):.1f}",
                     f"record_render_ms={recent.get('record_render', 0.0):.1f}",
                     f"record_write_ms={recent.get('record_pyav_write', recent.get('record_ffmpeg_write', 0.0)):.1f}",
+                    f"result_put_wait_ms={recent.get('result_put_wait', 0.0):.1f}",
+                    f"infer_result_put_wait_ms={recent.get('infer_result_put_wait', 0.0):.1f}",
+                    f"record_put_wait_ms={recent.get('record_put_wait', 0.0):.1f}",
+                    f"record_get_wait_ms={recent.get('record_get_wait', 0.0):.1f}",
+                    f"record_frame_total_ms={recent.get('record_frame_total', 0.0):.1f}",
+                    f"final_item_ms={recent.get('final_item_total', 0.0):.1f}",
                 ]
                 if recent.get("pre_crop_ms", 0.0) > 0:
                     ms_parts.append(f"pre_crop_ms={recent.get('pre_crop_ms', 0.0):.1f}")
                 if decode_crop_ms > 0:
                     ms_parts.append(f"decode_crop_ms={decode_crop_ms:.1f}")
-                if recent.get("jpeg_encode", 0.0) > 0:
-                    ms_parts.append(f"jpeg_ms={recent.get('jpeg_encode', 0.0):.1f}")
+                if cfg.mode == "realtime":
+                    ms_parts.extend(
+                        [
+                            f"recv_wait_ms={recent.get('realtime_receive_wait', 0.0):.1f}",
+                            f"recv_gap_ms={recent.get('realtime_receive_gap', 0.0):.1f}",
+                            f"payload_kb={recent.get('realtime_payload_kb', 0.0):.1f}",
+                            f"raw_packet_kb={recent.get('realtime_raw_packet_kb', 0.0):.1f}",
+                            f"stats_send_ms={float(getattr(service, 'last_pipeline_profile', {}).get('stats_send_ms', 0.0) or 0.0):.1f}",
+                            f"decode_failed={counters.get('decode_failed', 0)}",
+                        ]
+                    )
                 queue_parts = [
                     f"decode_q={decode_q.qsize()}/{cfg.decode_queue_size}",
                     f"pre_q={pre_q.qsize()}/{cfg.pre_queue_size}",
@@ -1359,7 +1473,8 @@ async def final_worker(
                     f"dispatch_batch_avg={dispatch_batch_avg:.2f} "
                     f"{' '.join(queue_parts)} "
                     f"record_workers={counters.get('record_render_workers', 0)} "
-                    f"record_pending={counters.get('record_render_pending', 0)}"
+                    f"record_pending={counters.get('record_render_pending', 0)} "
+                    f"record_q_before_put={counters.get('record_q_before_put', 0)}"
                 )
     finally:
         if record_q is not None:
@@ -1370,6 +1485,24 @@ def decode_frame_payload(service, cfg: OptimizedPipelineConfig, ffmpeg_decoder, 
     if cfg.decoder == "ffmpeg" and ffmpeg_decoder is not None:
         return ffmpeg_decoder.decode(payload)
     return service._decode_frame(payload)
+
+
+def parse_schedule_time(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip()
+    if not text:
+        return None
+    with contextlib.suppress(ValueError):
+        return float(text)
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S"):
+        with contextlib.suppress(ValueError):
+            return datetime.strptime(text, fmt).timestamp()
+    with contextlib.suppress(ValueError):
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    raise ValueError(f"unsupported schedule time: {value}")
 
 
 def save_realtime_raw_packet_sample(service, payload: bytes) -> None:
@@ -1410,12 +1543,19 @@ async def realtime_receiver_producer(
     decode_executor: ThreadPoolExecutor,
 ) -> None:
     seq = 0
+    last_receive_end = time.perf_counter()
     try:
         while service.is_running:
+            receive_start = time.perf_counter()
             try:
                 message = await asyncio.wait_for(websocket.receive(), timeout=30.0)
             except asyncio.TimeoutError:
+                timers.add("realtime_receive_timeout", 30000.0)
                 continue
+            receive_end = time.perf_counter()
+            timers.add("realtime_receive_wait", (receive_end - receive_start) * 1000.0)
+            timers.add("realtime_receive_gap", (receive_end - last_receive_end) * 1000.0)
+            last_receive_end = receive_end
             service._pipeline_last_message_time = asyncio.get_event_loop().time()
             if message.get("type") == "websocket.disconnect":
                 break
@@ -1428,6 +1568,8 @@ async def realtime_receiver_producer(
                 raw = message["bytes"]
                 if not raw:
                     continue
+                counters["realtime_bytes_received"] = counters.get("realtime_bytes_received", 0) + len(raw)
+                timers.add("realtime_payload_kb", len(raw) / 1024.0)
                 try:
                     data = json.loads(raw.decode("utf-8"))
                     if "status" in data or "type" in data:
@@ -1439,6 +1581,7 @@ async def realtime_receiver_producer(
                 continue
 
             await asyncio.to_thread(save_realtime_raw_packet_sample, service, payload)
+            timers.add("realtime_raw_packet_kb", len(payload) / 1024.0)
             thread_started = time.perf_counter()
             receive_ts = time.time()
             loop = asyncio.get_running_loop()
@@ -1473,6 +1616,84 @@ async def realtime_receiver_producer(
                 }
             )
     finally:
+        for _ in range(max(1, cfg.pre_workers)):
+            await decode_q.put(None)
+        await control_q.put(None)
+
+
+async def realtime_rtsp_producer(
+    cfg: OptimizedPipelineConfig,
+    service,
+    stream_url: str,
+    decode_q: asyncio.Queue,
+    control_q: asyncio.Queue,
+    timers: StageTimer,
+    counters: dict[str, Any],
+    decode_executor: ThreadPoolExecutor,
+) -> None:
+    seq = 0
+    reader = RtspFfmpegFrameReader(
+        stream_url=stream_url,
+        width=cfg.decode_width,
+        height=cfg.decode_height,
+        vf=cfg.ffmpeg_vf,
+        rtsp_transport=getattr(service, "_rtsp_transport", "tcp"),
+    )
+    loop = asyncio.get_running_loop()
+    try:
+        start_ts = parse_schedule_time(getattr(service, "_rtsp_start_time", None))
+        end_ts = parse_schedule_time(getattr(service, "_rtsp_end_time", None))
+        now = time.time()
+        if start_ts is not None and start_ts > now:
+            wait_s = start_ts - now
+            logger.info("[RTSPRealtime] wait %.1fs until start task_id=%s", wait_s, getattr(service, "task_id", ""))
+            await asyncio.sleep(wait_s)
+        if end_ts is not None and end_ts <= time.time():
+            logger.warning("[RTSPRealtime] endTime already passed, skip stream task_id=%s", getattr(service, "task_id", ""))
+            return
+
+        await loop.run_in_executor(decode_executor, reader.start)
+        last_receive_end = time.perf_counter()
+        logger.info("[RTSPRealtime] started task_id=%s url=%s", getattr(service, "task_id", ""), stream_url)
+        while service.is_running:
+            if end_ts is not None and time.time() >= end_ts:
+                logger.info("[RTSPRealtime] endTime reached, stopping task_id=%s", getattr(service, "task_id", ""))
+                service.is_running = False
+                break
+            t0 = time.perf_counter()
+            frame = await loop.run_in_executor(
+                decode_executor,
+                reader.read,
+                max(0.1, float(cfg.decode_timeout or 0.05) * 20.0),
+            )
+            receive_end = time.perf_counter()
+            timers.add("decode", (receive_end - t0) * 1000.0)
+            timers.add("realtime_receive_wait", (receive_end - t0) * 1000.0)
+            timers.add("realtime_receive_gap", (receive_end - last_receive_end) * 1000.0)
+            last_receive_end = receive_end
+            counters["input"] = counters.get("input", 0) + 1
+            if frame is None:
+                counters["decode_failed"] = counters.get("decode_failed", 0) + 1
+                await asyncio.sleep(0.001)
+                continue
+            seq += 1
+            counters["decoded"] = seq
+            thread_started = time.perf_counter()
+            receive_ts = time.time()
+            ready_at = time.perf_counter()
+            await decode_q.put(
+                {
+                    "seq": seq,
+                    "index": seq,
+                    "frame": frame,
+                    "raw_size": int(frame.nbytes),
+                    "receive_ts": receive_ts,
+                    "thread_started": thread_started,
+                    "decode_ready_at": ready_at,
+                }
+            )
+    finally:
+        await loop.run_in_executor(decode_executor, reader.close)
         for _ in range(max(1, cfg.pre_workers)):
             await decode_q.put(None)
         await control_q.put(None)
@@ -1783,6 +2004,10 @@ async def run_optimized_pipeline(
     logger.info(
         f"[OptimizedPipeline] completed mode={cfg.mode} processed={counters.get('processed', 0)} "
         f"finalized={counters.get('finalized', 0)} elapsed={counters['elapsed_s']:.2f}s "
+        f"input={counters.get('input', 0)} decoded={counters.get('decoded', 0)} "
+        f"infer_completed={counters.get('infer_completed', 0)} "
+        f"record_queued_frames={counters.get('record_queued_frames', 0)} "
+        f"decode_failed={counters.get('decode_failed', 0)} "
         f"dispatch_batch_avg={counters['dispatch_batch_avg']:.2f} "
         f"record_render_workers={counters.get('record_render_workers', 0)}"
     )
@@ -1793,7 +2018,8 @@ async def run_realtime_websocket_pipeline(service, websocket) -> dict[str, Any]:
     cfg = realtime_config(service)
     control_q: asyncio.Queue = asyncio.Queue()
     ffmpeg_decoder = None
-    if cfg.decoder == "ffmpeg":
+    rtsp_stream_url = str(getattr(service, "_rtsp_stream_url", "") or "").strip()
+    if cfg.decoder == "ffmpeg" and not rtsp_stream_url:
         ffmpeg_decoder = PersistentFfmpegDecoder(
             width=cfg.decode_width,
             height=cfg.decode_height,
@@ -1802,15 +2028,14 @@ async def run_realtime_websocket_pipeline(service, websocket) -> dict[str, Any]:
         )
         ffmpeg_decoder.start()
 
-    async def send_result(enc_bytes, stats):
+    async def send_result(_enc_bytes, stats):
         from service.schemas.video import WebSocketMessage
         from service.utils import get_concurrency_manager
 
         if not service.is_running:
             return
-        if cfg.need_video and enc_bytes is not None:
-            await websocket.send_bytes(enc_bytes)
         if stats and stats.frame_count % 30 == 0:
+            t_send_stats = time.perf_counter()
             await get_concurrency_manager().update_stream_stats(
                 stream_id=service.stream_id,
                 frame_count=stats.frame_count,
@@ -1822,8 +2047,22 @@ async def run_realtime_websocket_pipeline(service, websocket) -> dict[str, Any]:
                 stats_data["progress"] = task_progress.processed_frames
                 stats_data["progressStatus"] = task_progress.status.value
             await websocket.send_json(WebSocketMessage(type="stats", data=stats_data).model_dump(mode="json"))
+            service.last_pipeline_profile["stats_send_ms"] = (time.perf_counter() - t_send_stats) * 1000.0
 
     def make_producer(decode_q, timers, counters, decode_executor):
+        if rtsp_stream_url:
+            return asyncio.create_task(
+                realtime_rtsp_producer(
+                    cfg,
+                    service,
+                    rtsp_stream_url,
+                    decode_q,
+                    control_q,
+                    timers,
+                    counters,
+                    decode_executor,
+                )
+            )
         return asyncio.create_task(
             realtime_receiver_producer(
                 cfg,

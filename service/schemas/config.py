@@ -13,18 +13,18 @@ class RefLineConfig(BaseModel):
     
     point_a: List[int] = Field(
         description="参考线起点坐标 [x, y]",
-        example=[0, 768]
+        example=[640, 0]
     )
     point_b: List[int] = Field(
         description="参考线终点坐标 [x, y]",
-        example=[1280, 768]
+        example=[640, 1280]
     )
     
     class Config:
         json_schema_extra = {
             "example": {
-                "point_a": [0, 768],
-                "point_b": [1280, 768]
+                "point_a": [640, 0],
+                "point_b": [640, 1280]
             }
         }
 

@@ -38,10 +38,10 @@ def _normalize_platform_task_id(task_id: str):
 
 
 def _default_ref_line_config() -> Dict[str, Any]:
-    y = int(round(settings.DEFAULT_REF_LINE_HEIGHT * settings.DEFAULT_REF_LINE_Y_RATIO))
+    x = int(round(settings.DEFAULT_REF_LINE_WIDTH / 2))
     return {
-        "point_a": [0, y],
-        "point_b": [settings.DEFAULT_REF_LINE_WIDTH, y],
+        "point_a": [x, 0],
+        "point_b": [x, settings.DEFAULT_REF_LINE_HEIGHT],
         "positive_cross_direction": None,
     }
 
@@ -150,12 +150,12 @@ class HistoryVideoService:
         task_id: str,
         video_url: str,
         config: Optional[Dict[str, Any]] = None,
-        need_video: bool = True,
+        need_video: Optional[bool] = None,
     ):
         self.task_id = task_id
         self.video_url = video_url
         self.config = config
-        self.need_video = need_video
+        self.need_video = settings.HISTORY_NEED_VIDEO if need_video is None else need_video
         self.detection_engine: Optional[DetectionEngine] = None
         self.frame_count = 0
         self.first_frame_time: Optional[float] = None
@@ -196,7 +196,7 @@ class HistoryVideoService:
         # 进度管理
         self.progress_mgr = get_progress_manager()
         
-        logger.info(f"初始化历史视频处理服务: task_id={task_id}, video_url={video_url}")
+        logger.info(f"初始化历史视频处理服务: task_id={task_id}, video_url={video_url}, need_video={self.need_video}")
         self.memory_monitor.log_memory_usage("初始化完成")
         
         # 注册紧急停止回调
@@ -537,6 +537,7 @@ class HistoryVideoService:
                 f"pre_batch={getattr(settings, 'HISTORY_PREPROCESS_BATCH_SIZE', 1)}, "
                 f"infer_batch={settings.HISTORY_INFERENCE_BATCH_SIZE}, "
                 f"parallel_infer_engines={settings.HISTORY_PARALLEL_INFER_ENGINES}, "
+                f"need_video={self.need_video}, "
                 f"record_writer={settings.HISTORY_FFMPEG_RECORD_WRITER}, "
                 f"record_draw_in_writer={settings.HISTORY_RECORD_DRAW_IN_WRITER}, "
                 f"record_render_workers={getattr(settings, 'HISTORY_RECORD_RENDER_WORKERS', 1)}"

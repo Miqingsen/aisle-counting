@@ -61,6 +61,7 @@ async def test_local_video():
     print(f"  - 文件大小: {Path(video_path).stat().st_size/1024/1024:.2f} MB")
     
     try:
+        from service.core.config import settings
         from service.services.history_video_service import HistoryVideoService
         
         print("\n" + "=" * 70)
@@ -81,6 +82,8 @@ async def test_local_video():
         
         print(f"✅ 服务初始化成功")
         print(f"   - 任务ID: {service.task_id}")
+        print(f"   - HISTORY_NEED_VIDEO: {settings.HISTORY_NEED_VIDEO}")
+        print(f"   - need_video: {service.need_video}")
         print(f"   - 异常帧间隔: {service.abnormal_frame_interval}秒")
         print(f"   - 最大保存数: {service.max_abnormal_frames}张")
         

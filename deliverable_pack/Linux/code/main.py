@@ -203,6 +203,15 @@ def main():
 
     (ref_x1, ref_y1) = REF_POINT_A
     (ref_x2, ref_y2) = REF_POINT_B
+    ref_line_length = ((ref_x2 - ref_x1) ** 2 + (ref_y2 - ref_y1) ** 2) ** 0.5
+
+    def line_side_sign(side_value, line_length):
+        eps = max(1e-6, line_length * 0.5)
+        if side_value > eps:
+            return 1
+        if side_value < -eps:
+            return -1
+        return 0
     # 绘制在最终画面中的线需要先将坐标映射到最终画面尺寸
     ref_x1 = int(ref_x1 * s0)
     ref_x2 = int(ref_x2 * s0)
@@ -290,11 +299,17 @@ def main():
                                 (0, 0, 255),
                                 2)
                     prev_side = pig_cross_state.get(tid, None)
-                    cur_side = point_side(ref_x1, ref_y1, ref_x2, ref_y2, cx * s, cy * s)
+                    cur_side = line_side_sign(
+                        point_side(ref_x1, ref_y1, ref_x2, ref_y2, cx * s, cy * s),
+                        ref_line_length,
+                    )
                     if prev_side is None:
-                        pig_cross_state[tid] = cur_side
+                        if cur_side != 0:
+                            pig_cross_state[tid] = cur_side
                     else:
-                        if prev_side == 0 or cur_side == 0:
+                        if cur_side == 0:
+                            continue
+                        if prev_side == 0:
                             pig_cross_state[tid] = cur_side
                         elif prev_side * cur_side < 0:
                             direction = 1 if (prev_side > 0 and cur_side < 0) else -1

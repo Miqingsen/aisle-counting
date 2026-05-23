@@ -5,24 +5,26 @@
 """
 
 import asyncio
+import contextlib
 import json
 import time
 import re
 from pathlib import Path
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, BackgroundTasks, WebSocket, WebSocketDisconnect, status
 from fastapi.responses import JSONResponse
 
 from service.core.config import settings
 from service.core.logger import get_logger
 from service.core.exceptions import WebSocketException
-from service.core.url_builder import infer_stream_play_url
+from service.core.url_builder import build_rtsp_stream_url, infer_stream_play_url
 from service.schemas.video import (
     ActiveStreamsData,
     ActiveStreamsResponse,
     CapacityStatusData,
     CapacityStatusResponse,
     CountingStats,
+    RealtimeVideoRequest,
     WebSocketMessage,
 )
 from service.services.video_service import VideoProcessingService
@@ -90,6 +92,150 @@ def _configure_raw_packet_sampling(
 # 存储活动的WebSocket连接
 active_connections: Dict[str, WebSocket] = {}
 active_services: Dict[str, VideoProcessingService] = {}
+
+
+def _build_realtime_stream_url(request: RealtimeVideoRequest) -> str:
+    missing = [
+        name for name, value in {
+            "stream_ip": request.stream_ip,
+            "stream_port": request.stream_port,
+            "username": request.username,
+            "password": request.password,
+        }.items()
+        if not str(value or "").strip()
+    ]
+    if missing:
+        raise ValueError(f"缺少摄像头连接字段: {', '.join(missing)}")
+    return build_rtsp_stream_url(
+        stream_ip=request.stream_ip or "",
+        stream_port=request.stream_port or "",
+        username=request.username or "",
+        password=request.password or "",
+    )
+
+
+@router.post(
+    "/realtime/process",
+    summary="提交实时点数RTSP任务",
+    description="通过HTTP提交实时点数任务，服务端主动拉取摄像头RTSP流",
+    tags=["Realtime Video"],
+)
+async def process_realtime_video(
+    request: RealtimeVideoRequest,
+    background_tasks: BackgroundTasks,
+) -> JSONResponse:
+    try:
+        task_id = str(request.task_id).strip()
+        stream_id = _safe_stream_name(task_id)
+        stream_url = _build_realtime_stream_url(request)
+        config = dict(request.config or {})
+        config.setdefault("decoder", settings.REALTIME_DECODER)
+        config.setdefault("need_realtime_video", settings.REALTIME_NEED_VIDEO)
+        need_video = settings.REALTIME_NEED_RECORD if request.need_video is None else bool(request.need_video)
+        config["need_record_video"] = need_video
+        config.setdefault("output_mode", settings.REALTIME_OUTPUT_MODE)
+
+        concurrency_mgr = get_concurrency_manager()
+        can_accept, reason = await concurrency_mgr.can_accept_new_stream()
+        if not can_accept:
+            return JSONResponse(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                content={
+                    "success": False,
+                    "message": f"服务器过载,无法接受新任务: {reason}",
+                    "task_id": task_id,
+                },
+            )
+        register_success = await concurrency_mgr.register_stream(stream_id)
+        if not register_success:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={
+                    "success": False,
+                    "message": "实时任务注册失败",
+                    "task_id": task_id,
+                },
+            )
+
+        video_service = VideoProcessingService(stream_id)
+        video_service.task_id = task_id
+        active_services[stream_id] = video_service
+        _configure_raw_packet_sampling(stream_id, task_id, config, video_service)
+
+        output_mode = config.get("output_mode", settings.REALTIME_OUTPUT_MODE)
+        need_realtime_video = config.get("need_realtime_video", settings.REALTIME_NEED_VIDEO)
+        need_record = config.get("need_record_video", settings.REALTIME_NEED_RECORD)
+        decoder = config.get("decoder", settings.REALTIME_DECODER)
+        stream_output = _task_stream_output(
+            task_id,
+            config.get("ffmpeg_record_stream_output", settings.REALTIME_RECORD_STREAM_OUTPUT),
+        )
+        stream_format = config.get("ffmpeg_record_stream_format", settings.REALTIME_RECORD_STREAM_FORMAT)
+        explicit_play_url = config.get("ffmpeg_record_stream_play_url", settings.REALTIME_RECORD_STREAM_PLAY_URL)
+        play_url = infer_stream_play_url(stream_output, explicit_play_url)
+
+        video_service.set_output_mode(output_mode)
+        video_service.set_pipeline_flags(need_video=need_realtime_video, need_record=need_record)
+        video_service.set_decoder_mode(decoder)
+        video_service.set_record_stream_config(
+            stream_output=stream_output,
+            stream_format=stream_format,
+            play_url=explicit_play_url,
+        )
+        video_service.set_rtsp_source(
+            stream_url=stream_url,
+            start_time=request.start_time,
+            end_time=request.end_time,
+            transport=config.get("rtsp_transport", "tcp"),
+        )
+
+        async def run_realtime_task() -> None:
+            try:
+                await video_service.start(config)
+                await video_service._send_view_url_callback(task_id=task_id, view_url=play_url)
+                await video_service.run_rtsp_pipeline()
+            except Exception as exc:
+                logger.error(f"HTTP实时点数任务失败: task_id={task_id}, error={exc}", exc_info=True)
+                with contextlib.suppress(Exception):
+                    video_service.progress_mgr.fail_task(task_id, f"实时任务失败: {exc}")
+            finally:
+                await concurrency_mgr.update_stream_stats(
+                    stream_id=stream_id,
+                    frame_count=video_service.frame_count,
+                    memory_mb=video_service.memory_monitor.get_memory_mb(),
+                )
+                await concurrency_mgr.unregister_stream(stream_id)
+                active_services.pop(stream_id, None)
+                await video_service.cleanup()
+
+        background_tasks.add_task(run_realtime_task)
+
+        return JSONResponse(
+            content={
+                "success": True,
+                "message": "实时点数任务已提交",
+                "task_id": task_id,
+                "stream_id": stream_id,
+                "start_time": request.start_time,
+                "end_time": request.end_time,
+                "need_video": need_record,
+                "play_url": play_url,
+                "stream_output": stream_output,
+                "stream_format": stream_format,
+                "video_transport": "http-flv" if play_url else ("rtmp" if stream_output else "none"),
+            }
+        )
+    except ValueError as exc:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"success": False, "message": str(exc), "task_id": request.task_id},
+        )
+    except Exception as exc:
+        logger.error(f"提交HTTP实时点数任务失败: {exc}", exc_info=True)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"success": False, "message": f"提交任务失败: {exc}", "task_id": request.task_id},
+        )
 
 
 @router.websocket("/ws/video/{stream_id}")

@@ -63,7 +63,7 @@ class HistoryVideoRequest(BaseModel):
     
     task_id: str = Field(description="任务ID")
     video_url: HttpUrl = Field(description="视频文件URL")
-    need_video: bool = Field(default=True, description="是否生成结果视频,false=仅精确计数(更快)")
+    need_video: Optional[bool] = Field(default=None, description="是否生成结果视频; 不传则使用HISTORY_NEED_VIDEO")
     config: Optional[Dict[str, Any]] = Field(
         default=None,
         description="检测配置（可选）"
@@ -76,8 +76,8 @@ class HistoryVideoRequest(BaseModel):
                 "video_url": "http://192.168.2.199/videos/sample.mp4",
                 "config": {
                     "ref_line": {
-                        "point_a": [0, 768],
-                        "point_b": [1280, 768]
+                        "point_a": [640, 0],
+                        "point_b": [640, 1280]
                     },
                     "positive_cross_direction": 1
                 }
@@ -137,6 +137,7 @@ async def process_history_video(
     """
     try:
         logger.info(f"收到历史视频处理请求: task_id={request.task_id}, video_url={request.video_url}")
+        need_video = settings.HISTORY_NEED_VIDEO if request.need_video is None else request.need_video
         
         queue_mgr = get_queue_manager()
         progress_mgr = get_progress_manager()
@@ -158,7 +159,7 @@ async def process_history_video(
             task_id=request.task_id,
             video_url=str(request.video_url),
             config=request.config,
-            need_video=request.need_video,
+            need_video=need_video,
         )
         
         # 包装处理函数:排队+并发控制

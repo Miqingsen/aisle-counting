@@ -73,3 +73,21 @@ def infer_stream_play_url(
 
     port = int(getattr(cfg, "REALTIME_RECORD_STREAM_HTTP_PORT", 8080) or 8080)
     return f"http://{parsed.hostname}:{port}/{path}"
+
+
+def build_rtsp_stream_url(
+    stream_ip: str,
+    stream_port: str | int,
+    username: str,
+    password: str,
+    stream_path: str = "/Streaming/Channels/101",
+) -> str:
+    """Build a camera RTSP URL from split fields."""
+    stream_ip = str(stream_ip or "").strip()
+    stream_port = str(stream_port or "").strip()
+    username = str(username or "").strip()
+    password = str(password or "").strip()
+    stream_path = str(stream_path or "").strip() or "/Streaming/Channels/101"
+    if not stream_path.startswith("/"):
+        stream_path = f"/{stream_path}"
+    return f"rtsp://{username}:{password}@{stream_ip}:{stream_port}{stream_path}"

@@ -41,10 +41,10 @@ def _normalize_platform_task_id(task_id: str):
 
 
 def _default_ref_line_config() -> Dict[str, Any]:
-    y = int(round(settings.DEFAULT_REF_LINE_HEIGHT * settings.DEFAULT_REF_LINE_Y_RATIO))
+    x = int(round(settings.DEFAULT_REF_LINE_WIDTH / 2))
     return {
-        "point_a": [0, y],
-        "point_b": [settings.DEFAULT_REF_LINE_WIDTH, y],
+        "point_a": [x, 0],
+        "point_b": [x, settings.DEFAULT_REF_LINE_HEIGHT],
         "positive_cross_direction": None,
     }
 
@@ -179,6 +179,10 @@ class VideoProcessingService:
         self.last_frame_profile: Dict[str, Any] = {}
         self.last_input_profile: Dict[str, Any] = {}
         self.last_pipeline_profile: Dict[str, Any] = {}
+        self._rtsp_stream_url = ""
+        self._rtsp_start_time = None
+        self._rtsp_end_time = None
+        self._rtsp_transport = "tcp"
         
         # 后台任务追踪
         self.background_tasks: List[asyncio.Task] = []
@@ -1311,7 +1315,35 @@ class VideoProcessingService:
         finally:
             watchdog_task.cancel()
             await asyncio.gather(watchdog_task, return_exceptions=True)
+            if not self._stop_called and str(getattr(self, "_rtsp_stream_url", "") or "").strip():
+                await self.stop()
             logger.info(f"[Pipeline] 统一优化流水线已停止: stream_id={self.stream_id}")
+
+    async def run_rtsp_pipeline(self) -> None:
+        """Realtime HTTP/RTSP pipeline entry."""
+        from service.pipelines.video_count_pipeline import run_realtime_websocket_pipeline
+
+        class _NoopWebSocket:
+            async def send_json(self, data):
+                return None
+
+            async def receive(self):
+                await asyncio.sleep(3600)
+                return {"type": "websocket.disconnect"}
+
+        logger.info(
+            f"[Pipeline] 启动RTSP实时流水线: stream_id={self.stream_id}, "
+            f"rtsp_url={self._rtsp_stream_url}, decoder={getattr(self, '_realtime_decoder', settings.REALTIME_DECODER)}"
+        )
+        self._pipeline_start_time = asyncio.get_event_loop().time()
+        self._pipeline_last_message_time = self._pipeline_start_time
+
+        try:
+            await run_realtime_websocket_pipeline(self, _NoopWebSocket())
+        finally:
+            if not self._stop_called and str(getattr(self, "_rtsp_stream_url", "") or "").strip():
+                await self.stop()
+            logger.info(f"[Pipeline] RTSP实时流水线已停止: stream_id={self.stream_id}")
 
     def _try_save_abnormal_frame(self, processed_frame: np.ndarray, current_time: float) -> None:
         should_save = False
@@ -1373,7 +1405,7 @@ class VideoProcessingService:
                     return
 
                 idle_secs = now - self._pipeline_last_message_time
-                if idle_secs > idle_timeout:
+                if not str(getattr(self, "_rtsp_stream_url", "") or "").strip() and idle_secs > idle_timeout:
                     logger.warning(
                         f"[Watchdog] 空闲超时({idle_secs:.0f}s > {idle_timeout}s), "
                         f"停止流水线: stream_id={self.stream_id}"
@@ -1408,6 +1440,18 @@ class VideoProcessingService:
         self._record_stream_output = stream_output
         self._record_stream_format = stream_format
         self._record_stream_play_url = play_url
+
+    def set_rtsp_source(
+        self,
+        stream_url: str = "",
+        start_time=None,
+        end_time=None,
+        transport: str = "tcp",
+    ) -> None:
+        self._rtsp_stream_url = str(stream_url or "").strip()
+        self._rtsp_start_time = start_time
+        self._rtsp_end_time = end_time
+        self._rtsp_transport = transport or "tcp"
 
     def set_decoder_mode(self, decoder: str = "") -> None:
         self._realtime_decoder = decoder

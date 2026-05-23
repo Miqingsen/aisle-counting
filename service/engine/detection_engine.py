@@ -70,6 +70,16 @@ class DetectionEngine:
         self.ref_line_points = None
         self.display_config = None
         self.last_profile: Dict[str, Any] = {}
+
+    @staticmethod
+    def _line_side_sign(side_value: float, line_length: float) -> int:
+        """Return which side of the counting line a point is on, with a small dead zone."""
+        eps = max(1e-6, line_length * 0.5)
+        if side_value > eps:
+            return 1
+        if side_value < -eps:
+            return -1
+        return 0
     
     async def initialize(self):
         """初始化检测引擎"""
@@ -413,16 +423,23 @@ class DetectionEngine:
             from detection_modules.math_utils import point_side
         ref_x1, ref_y1 = self.ref_line_points["point_a"]
         ref_x2, ref_y2 = self.ref_line_points["point_b"]
+        line_length = float(np.hypot(ref_x2 - ref_x1, ref_y2 - ref_y1))
         for tid, trk_box, trk_score, trk_cls_id in filtered_result:
             x1, y1, w, h = trk_box
             cx = x1 + w / 2
             cy = y1 + h / 2
             prev_side = self.pig_cross_state.get(tid, None)
-            cur_side = point_side(ref_x1, ref_y1, ref_x2, ref_y2, cx, cy)
+            cur_side = self._line_side_sign(
+                point_side(ref_x1, ref_y1, ref_x2, ref_y2, cx, cy),
+                line_length,
+            )
             if prev_side is None:
-                self.pig_cross_state[tid] = cur_side
+                if cur_side != 0:
+                    self.pig_cross_state[tid] = cur_side
             else:
-                if prev_side == 0 or cur_side == 0:
+                if cur_side == 0:
+                    continue
+                if prev_side == 0:
                     self.pig_cross_state[tid] = cur_side
                 elif prev_side * cur_side < 0:
                     direction = 1 if (prev_side > 0 and cur_side < 0) else -1

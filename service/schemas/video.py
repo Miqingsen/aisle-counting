@@ -24,8 +24,8 @@ class VideoStreamRequest(BaseModel):
                 "stream_id": "camera_001",
                 "config": {
                     "ref_line": {
-                        "point_a": [0, 768],
-                        "point_b": [1280, 768]
+                        "point_a": [640, 0],
+                        "point_b": [640, 1280]
                     }
                 }
             }
@@ -47,6 +47,35 @@ class VideoStreamResponse(BaseModel):
                 "status": "processing",
                 "message": "视频流处理中",
                 "timestamp": "2026-01-31T12:00:00"
+            }
+        }
+
+
+class RealtimeVideoRequest(BaseModel):
+    """实时视频HTTP提交请求模型"""
+
+    task_id: str = Field(description="任务ID")
+    stream_ip: str = Field(description="摄像头或公网映射IP")
+    stream_port: str = Field(description="RTSP端口")
+    username: str = Field(description="RTSP账号")
+    password: str = Field(description="RTSP密码")
+    start_time: str = Field(description="开始时间")
+    end_time: str = Field(description="结束时间")
+    need_video: Optional[bool] = Field(default=None, description="是否生成结果视频; 不传则使用REALTIME_NEED_RECORD")
+    config: Optional[Dict[str, Any]] = Field(default=None, description="检测配置（可选）")
+
+    class Config:
+        json_schema_extra = {
+            "example": {
+                "task_id": "310",
+                "stream_ip": "183.6.100.95",
+                "stream_port": "1554",
+                "username": "admin",
+                "password": "Dn114477!",
+                "start_time": "2026-05-20 15:28:00",
+                "end_time": "2026-05-20 15:29:00",
+                "need_video": True,
+                "config": {},
             }
         }
 
