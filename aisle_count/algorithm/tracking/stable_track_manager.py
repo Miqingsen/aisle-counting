@@ -1,0 +1,950 @@
+# -*- coding: utf-8 -*-
+"""过道点数 stable id 管理层。
+
+ByteTrack 输出的是 raw id，遮挡、拥挤和检测框分裂时 raw id 可能断开或切换。
+本模块在 raw id 之上维护业务稳定的 stable id，负责稳定创建、缓存重连、快速目标补计数和过线计数。
+传入坐标使用当前检测/业务工作画面坐标系。
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+
+INPUT_W = 1280
+INPUT_H = 736
+LINE_X = 640
+
+
+def side_of_line(x: float, line_x: int = LINE_X, dead_zone: float = 0.0) -> int:
+    if x < line_x - dead_zone:
+        return -1
+    if x > line_x + dead_zone:
+        return 1
+    return 0
+
+
+def bbox_iou(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+    ax1, ay1, ax2, ay2 = a
+    bx1, by1, bx2, by2 = b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    iw, ih = max(0.0, ix2 - ix1), max(0.0, iy2 - iy1)
+    inter = iw * ih
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter
+    return inter / union if union > 0 else 0.0
+
+
+def _get(cfg: dict[str, Any], name: str, default: Any) -> Any:
+    return cfg.get(name, default)
+
+
+def build_stable_args(cfg: dict[str, Any] | None = None) -> SimpleNamespace:
+    # properties.yaml 中的 stable_tracker 配置会被整理成 SimpleNamespace，
+    # 便于核心逻辑用 self.args.xxx 读取，同时保留默认值。
+    cfg = cfg or {}
+    return SimpleNamespace(
+        center_left=int(_get(cfg, "center_left", 280)),
+        center_right=int(_get(cfg, "center_right", 1000)),
+        exit_left=int(_get(cfg, "exit_left", 250)),
+        exit_right=int(_get(cfg, "exit_right", 1030)),
+        line_x=int(_get(cfg, "line_x", 640)),
+        raw_stable_frames=int(_get(cfg, "raw_stable_frames", 30)),
+        promote_crossed_center_raw=bool(_get(cfg, "promote_crossed_center_raw", True)),
+        reconnect_start_frames=int(_get(cfg, "reconnect_start_frames", 30)),
+        reconnect_end_frames=int(_get(cfg, "reconnect_end_frames", 40)),
+        center_create_frames=int(_get(cfg, "center_create_frames", 40)),
+        center_create_frames_with_cache=int(_get(cfg, "center_create_frames_with_cache", 50)),
+        stable_lost_frames=int(_get(cfg, "stable_lost_frames", 30)),
+        cache_ttl_frames=int(_get(cfg, "cache_ttl_frames", 250)),
+        reconnect_short_age=int(_get(cfg, "reconnect_short_age", 50)),
+        reconnect_dist_short=float(_get(cfg, "reconnect_dist_short", 420.0)),
+        reconnect_dist_long=float(_get(cfg, "reconnect_dist_long", 540.0)),
+        reconnect_iou_weight=float(_get(cfg, "reconnect_iou_weight", 80.0)),
+        stable_history_len=int(_get(cfg, "stable_history_len", 300)),
+        enable_fast_track_reconnect=bool(_get(cfg, "enable_fast_track_reconnect", True)),
+        enable_fast_track_promote=bool(_get(cfg, "enable_fast_track_promote", True)),
+        fast_track_min_frames=int(_get(cfg, "fast_track_min_frames", 25)),
+        fast_track_min_displacement=float(_get(cfg, "fast_track_min_displacement", 360.0)),
+        fast_track_require_line_cross=bool(_get(cfg, "fast_track_require_line_cross", True)),
+        fast_track_require_reliable_boxes=bool(_get(cfg, "fast_track_require_reliable_boxes", True)),
+        enable_fast_exit_reconnect=bool(_get(cfg, "enable_fast_exit_reconnect", True)),
+        fast_exit_min_frames=int(_get(cfg, "fast_exit_min_frames", 25)),
+        fast_exit_min_displacement=float(_get(cfg, "fast_exit_min_displacement", 360.0)),
+        dead_zone=float(_get(cfg, "dead_zone", 0.0)),
+        count_once=bool(_get(cfg, "count_once", False)),
+        flash_frames=int(_get(cfg, "flash_frames", 5)),
+        enable_cache_motion_expire=bool(_get(cfg, "enable_cache_motion_expire", True)),
+        cache_motion_history=int(_get(cfg, "cache_motion_history", 8)),
+        cache_motion_velocity_mode=str(_get(cfg, "cache_motion_velocity_mode", "median_dx")),
+        cache_motion_velocity_scale=float(_get(cfg, "cache_motion_velocity_scale", 0.5)),
+        cache_motion_min_speed=float(_get(cfg, "cache_motion_min_speed", 1.0)),
+        cache_motion_size_ratio_min=float(_get(cfg, "cache_motion_size_ratio_min", 0.65)),
+        cache_motion_size_ratio_max=float(_get(cfg, "cache_motion_size_ratio_max", 1.5)),
+        cache_motion_max_abs_dy=float(_get(cfg, "cache_motion_max_abs_dy", 40.0)),
+        cache_motion_min_reliable_samples=int(_get(cfg, "cache_motion_min_reliable_samples", 3)),
+        cache_motion_fallback_history=int(_get(cfg, "cache_motion_fallback_history", 20)),
+        cache_motion_start_area_ratio=float(_get(cfg, "cache_motion_start_area_ratio", 0.6)),
+        count_filter_box_jumps=bool(_get(cfg, "count_filter_box_jumps", True)),
+        cache_motion_grace_frames=int(_get(cfg, "cache_motion_grace_frames", 30)),
+        cache_motion_outside_frames=int(_get(cfg, "cache_motion_outside_frames", 3)),
+        enable_born_left_ghost=bool(_get(cfg, "enable_born_left_ghost", True)),
+        born_left_ghost_min_x=float(_get(cfg, "born_left_ghost_min_x", 280.0)),
+        born_left_ghost_max_x=float(_get(cfg, "born_left_ghost_max_x", 640.0)),
+        born_left_ghost_create_max_x=float(_get(cfg, "born_left_ghost_create_max_x", 640.0)),
+        born_left_ghost_dead_zone=float(_get(cfg, "born_left_ghost_dead_zone", 0.0)),
+        born_left_ghost_require_leftward=bool(_get(cfg, "born_left_ghost_require_leftward", True)),
+    )
+
+
+def tlwh_to_xyxy(tlwh) -> tuple[float, float, float, float]:
+    x, y, w, h = [float(v) for v in tlwh[:4]]
+    return (x, y, x + w, y + h)
+
+
+def xyxy_to_tlwh(xyxy: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    x1, y1, x2, y2 = xyxy
+    return (x1, y1, max(0.0, x2 - x1), max(0.0, y2 - y1))
+
+@dataclass
+class Observation:
+    """单帧 raw track 观测。
+
+    Observation 记录某个 raw id 在一帧中的框、置信度和中心点，
+    是 raw track 历史、stable track 历史和过线判断的基础数据。
+    """
+    frame_idx: int
+    raw_id: int
+    bbox: tuple[float, float, float, float]
+    score: float
+
+    @property
+    def cx(self) -> float:
+        x1, _, x2, _ = self.bbox
+        return (x1 + x2) / 2.0
+
+    @property
+    def cy(self) -> float:
+        _, y1, _, y2 = self.bbox
+        return (y1 + y2) / 2.0
+
+    @property
+    def width(self) -> float:
+        x1, _, x2, _ = self.bbox
+        return max(0.0, x2 - x1)
+
+    @property
+    def height(self) -> float:
+        _, y1, _, y2 = self.bbox
+        return max(0.0, y2 - y1)
+
+    @property
+    def area(self) -> float:
+        return self.width * self.height
+
+
+@dataclass
+class RawTrack:
+    """ByteTrack raw id 的短期轨迹状态。
+
+    raw track 只表示跟踪器当前能持续关联的目标片段，
+    需要满足稳定帧数、中心区规则或快速穿越规则后才会绑定 stable id。
+    """
+    raw_id: int
+    first_seen: int
+    last_seen: int
+    consecutive_seen: int = 1
+    born_in_center: bool = False
+    outside_consecutive_seen: int = 0
+    outside_stable_ready: bool = False
+    stable_id: int | None = None
+    history: deque[Observation] = field(default_factory=lambda: deque(maxlen=120))
+
+    def update(self, obs: Observation, in_center: bool, raw_stable_frames: int) -> None:
+        continuous = obs.frame_idx == self.last_seen + 1
+        self.consecutive_seen = self.consecutive_seen + 1 if continuous else 1
+        if in_center:
+            self.outside_consecutive_seen = 0
+        else:
+            self.outside_consecutive_seen = self.outside_consecutive_seen + 1 if continuous else 1
+            if self.outside_consecutive_seen >= raw_stable_frames:
+                self.outside_stable_ready = True
+        self.last_seen = obs.frame_idx
+        self.history.append(obs)
+        if self.first_seen == obs.frame_idx:
+            self.born_in_center = in_center
+
+
+@dataclass
+class StableTrack:
+    """业务稳定 ID 的生命周期状态。
+
+    state 主要取值：
+    - active：当前有 raw id 绑定，正常参与计数。
+    - cache：中心区丢失后等待后续 raw id 重连。
+    - lost_hold：已判定离开中心区或不再参与重连，但保留生命周期记录。
+    - dead：缓存超时后结束生命周期。
+    """
+    stable_id: int
+    raw_id: int | None
+    state: str
+    created_frame: int
+    last_seen: int
+    history: list[Observation] = field(default_factory=list)
+    last_side: int | None = None
+    counted: bool = False
+    ghost_counted: bool = False
+    counted_directions: set[str] = field(default_factory=set)
+    cache_since: int | None = None
+    cache_pred_x: float | None = None
+    cache_pred_y: float | None = None
+    cache_vx: float = 0.0
+    cache_vy: float = 0.0
+    cache_pred_outside_frames: int = 0
+    destroy_reason: str | None = None
+
+    @property
+    def last_obs(self) -> Observation | None:
+        return self.history[-1] if self.history else None
+
+
+class StableTrackManager:
+    def __init__(self, args, fps: float) -> None:
+        self.args = args
+        self.fps = fps
+        self.raw_tracks: dict[int, RawTrack] = {}
+        self.stable_tracks: dict[int, StableTrack] = {}
+        self.next_stable_id = 1
+        self.events: list[dict] = []
+        self.right_to_left = 0
+        self.left_to_right = 0
+        self.net_count = 0
+        self.ghost_right_to_left = 0
+        self.ghost_left_to_right = 0
+        self.ghost_net_count = 0
+        self.event_flash = 0
+
+    def in_center(self, cx: float) -> bool:
+        return self.args.center_left <= cx <= self.args.center_right
+
+    def outside_exit_zone(self, cx: float) -> bool:
+        return cx < self.args.exit_left or cx > self.args.exit_right
+
+    def update(self, frame_idx: int, detections: list[Observation]) -> None:
+        # 单帧更新分为五步：更新 raw 状态、标记 stable 丢失、尝试重连、创建新 stable、处理缓存过期。
+        seen_raw_ids = set()
+        center_candidates: list[RawTrack] = []
+
+        for obs in detections:
+            seen_raw_ids.add(obs.raw_id)
+            in_center = self.in_center(obs.cx)
+            raw = self.raw_tracks.get(obs.raw_id)
+            if raw is None:
+                raw = RawTrack(
+                    raw_id=obs.raw_id,
+                    first_seen=obs.frame_idx,
+                    last_seen=obs.frame_idx,
+                    born_in_center=in_center,
+                )
+                raw.history.append(obs)
+                if not in_center:
+                    raw.outside_consecutive_seen = 1
+                    if raw.outside_consecutive_seen >= self.args.raw_stable_frames:
+                        raw.outside_stable_ready = True
+                self.raw_tracks[obs.raw_id] = raw
+            else:
+                raw.update(obs, in_center, self.args.raw_stable_frames)
+
+            # 已经绑定 stable id 的 raw track 直接刷新对应 stable track，
+            # 这类目标不再参与新建或重连候选。
+            if raw.stable_id is not None and raw.stable_id in self.stable_tracks:
+                stable = self.stable_tracks[raw.stable_id]
+                if stable.state != "dead":
+                    self._activate_stable(stable, raw.raw_id, obs)
+                    self._process_count_history(stable, [obs])
+                continue
+
+            # 非中心区生成且稳定存在的 raw id，进入中心区后可直接升级为 stable id。
+            if not raw.born_in_center and raw.consecutive_seen >= self.args.raw_stable_frames and in_center:
+                stable = self._create_stable(raw, frame_idx, "promote_from_non_center")
+                self._process_count_history(stable, list(raw.history))
+            # raw id 如果已稳定穿过中心区，即使升级时已经离开中心区，也需要继承历史轨迹参与计数。
+            elif self._should_promote_crossed_center_raw(raw):
+                stable = self._create_stable(raw, frame_idx, "promote_crossed_center")
+                self._process_count_history(stable, list(raw.history))
+            # 中心区出生的 raw id 先进入候选集合，后续统一和 cache 中的 stable id 做 cost 匹配。
+            elif (
+                raw.born_in_center
+                and raw.consecutive_seen >= self.args.reconnect_start_frames
+            ) or self._is_fast_reconnect_candidate(raw):
+                center_candidates.append(raw)
+
+        self._mark_lost_stables(frame_idx, seen_raw_ids)
+        self._reconnect_candidates(frame_idx, center_candidates, seen_raw_ids)
+        self._create_unmatched_fast_track_stables(frame_idx, center_candidates)
+        self._create_unmatched_center_stables(frame_idx, center_candidates)
+        self._update_cache_motion_expire(frame_idx)
+        self._expire_cache(frame_idx)
+        self.event_flash = max(0, self.event_flash - 1)
+
+    def _should_promote_crossed_center_raw(self, raw: RawTrack) -> bool:
+        """判断非中心区出生的 raw track 是否已经稳定穿越中心区。"""
+        if raw.born_in_center or raw.stable_id is not None:
+            return False
+        if not getattr(self.args, "promote_crossed_center_raw", True):
+            return False
+        if raw.consecutive_seen < self.args.raw_stable_frames:
+            return False
+        history = list(raw.history)
+        if len(history) < self.args.raw_stable_frames:
+            return False
+        xs = [obs.cx for obs in history]
+        if not any(self.in_center(x) for x in xs):
+            return False
+        started_right = xs[0] > self.args.center_right
+        ended_left = xs[-1] < self.args.center_left
+        started_left = xs[0] < self.args.center_left
+        ended_right = xs[-1] > self.args.center_right
+        return (started_right and ended_left) or (started_left and ended_right)
+
+    def _is_fast_long_track_candidate(self, raw: RawTrack) -> bool:
+        """判断中心区出生但移动距离很长的 raw track 是否可参与快速重连。"""
+        if raw.stable_id is not None:
+            return False
+        if not raw.born_in_center:
+            return False
+        if not getattr(self.args, "enable_fast_track_reconnect", True):
+            return False
+        min_frames = int(getattr(self.args, "fast_track_min_frames", 25))
+        if raw.consecutive_seen < min_frames:
+            return False
+        history = list(raw.history)
+        if len(history) < min_frames:
+            return False
+        xs = [obs.cx for obs in history]
+        displacement = max(xs) - min(xs)
+        if displacement < float(getattr(self.args, "fast_track_min_displacement", 360.0)):
+            return False
+        if bool(getattr(self.args, "fast_track_require_line_cross", True)) and not self._history_crossed_line(history):
+            return False
+        if bool(getattr(self.args, "fast_track_require_reliable_boxes", True)):
+            min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
+            if len(self._reliable_dx_values(history)) < min_samples:
+                return False
+        return True
+
+    def _is_fast_exit_center_candidate(self, raw: RawTrack) -> bool:
+        """判断中心区出生并快速离开中心区的 raw track 是否可提前参与重连。"""
+        if raw.stable_id is not None:
+            return False
+        if not raw.born_in_center:
+            return False
+        if not getattr(self.args, "enable_fast_exit_reconnect", True):
+            return False
+        min_frames = int(getattr(self.args, "fast_exit_min_frames", getattr(self.args, "fast_track_min_frames", 25)))
+        if raw.consecutive_seen < min_frames:
+            return False
+        history = list(raw.history)
+        if len(history) < min_frames:
+            return False
+        xs = [obs.cx for obs in history]
+        displacement = max(xs) - min(xs)
+        if displacement < float(getattr(self.args, "fast_exit_min_displacement", getattr(self.args, "fast_track_min_displacement", 360.0))):
+            return False
+        if not any(self.in_center(x) for x in xs):
+            return False
+        if self.args.center_left <= xs[-1] <= self.args.center_right:
+            return False
+        if bool(getattr(self.args, "fast_track_require_reliable_boxes", True)):
+            min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
+            if len(self._reliable_dx_values(history)) < min_samples:
+                return False
+        return True
+
+    def _is_fast_reconnect_candidate(self, raw: RawTrack) -> bool:
+        return self._is_fast_long_track_candidate(raw) or self._is_fast_exit_center_candidate(raw)
+
+    def _history_crossed_line(self, history: list[Observation]) -> bool:
+        last_side = None
+        for obs in sorted(history, key=lambda x: x.frame_idx):
+            cur_side = side_of_line(obs.cx, self.args.line_x, self.args.dead_zone)
+            if cur_side == 0:
+                continue
+            if last_side is not None and last_side * cur_side < 0:
+                return True
+            last_side = cur_side
+        return False
+
+    def _create_stable(self, raw: RawTrack, frame_idx: int, event_name: str) -> StableTrack:
+        stable = StableTrack(
+            stable_id=self.next_stable_id,
+            raw_id=raw.raw_id,
+            state="active",
+            created_frame=frame_idx,
+            last_seen=raw.last_seen,
+            history=list(raw.history),
+        )
+        self.next_stable_id += 1
+        raw.stable_id = stable.stable_id
+        self.stable_tracks[stable.stable_id] = stable
+        self._add_lifecycle_event(frame_idx, stable, raw.raw_id, event_name)
+        return stable
+
+    def _activate_stable(self, stable: StableTrack, raw_id: int, obs: Observation) -> None:
+        stable.raw_id = raw_id
+        stable.state = "active"
+        stable.last_seen = obs.frame_idx
+        stable.cache_since = None
+        stable.cache_pred_x = None
+        stable.cache_pred_y = None
+        stable.cache_vx = 0.0
+        stable.cache_vy = 0.0
+        stable.cache_pred_outside_frames = 0
+        if not stable.history or stable.history[-1].frame_idx != obs.frame_idx:
+            stable.history.append(obs)
+            if len(stable.history) > self.args.stable_history_len:
+                stable.history = stable.history[-self.args.stable_history_len :]
+
+    def _mark_lost_stables(self, frame_idx: int, seen_raw_ids: set[int]) -> None:
+        """处理本帧未被 ByteTrack 继续关联的 stable track。
+
+        目标在中心区丢失时进入 cache，等待后续 raw id 重连；
+        如果最后位置或预测位置已经离开中心区，则进入 lost_hold，不再作为重连对象。
+        """
+        for stable in list(self.stable_tracks.values()):
+            if stable.state not in {"active", "lost_hold"} or stable.raw_id is None:
+                continue
+            if stable.raw_id in seen_raw_ids:
+                continue
+            lost_frames = frame_idx - stable.last_seen
+            if lost_frames < self.args.stable_lost_frames:
+                continue
+            if stable.state == "lost_hold":
+                continue
+            last_obs = stable.last_obs
+            predicted_exit_x, predicted_exit_y = self._predicted_position_after_lost(stable, lost_frames)
+            if last_obs is not None and (self.outside_exit_zone(last_obs.cx) or self._predicted_lost_outside_center(predicted_exit_x)):
+                stable.state = "lost_hold"
+                stable.cache_since = frame_idx
+                stable.cache_pred_x = None
+                stable.cache_pred_y = None
+                stable.cache_vx = 0.0
+                stable.cache_vy = 0.0
+                stable.cache_pred_outside_frames = 0
+                extra = {"pred_x": round(predicted_exit_x, 2)} if predicted_exit_x is not None else None
+                self._add_lifecycle_event(frame_idx, stable, stable.raw_id, "lost_hold_no_cache", extra=extra)
+            else:
+                stable.state = "cache"
+                stable.cache_since = frame_idx
+                self._init_cache_motion(stable)
+                if predicted_exit_x is not None and predicted_exit_y is not None:
+                    stable.cache_pred_x = predicted_exit_x
+                    stable.cache_pred_y = predicted_exit_y
+                old_raw_id = stable.raw_id
+                stable.raw_id = None
+                extra = {}
+                if predicted_exit_x is not None and predicted_exit_y is not None:
+                    extra = {"pred_x": round(predicted_exit_x, 2), "pred_y": round(predicted_exit_y, 2)}
+                self._add_lifecycle_event(frame_idx, stable, old_raw_id, "cache_lost", extra=extra or None)
+
+    def _estimate_cache_velocity(self, stable: StableTrack) -> tuple[float, float]:
+        """估计 cache 预测速度。
+
+        默认使用可靠相邻帧 dx 的中位数，并按比例缩放，
+        以降低遮挡导致检测框骤变时对速度估计的影响。
+        """
+        history_len = max(2, int(getattr(self.args, "cache_motion_history", 8)))
+        mode = str(getattr(self.args, "cache_motion_velocity_mode", "span"))
+        if mode == "median_dx":
+            vx = self._estimate_reliable_median_dx(stable, history_len)
+            return vx, 0.0
+        history = stable.history[-history_len:]
+        if len(history) < 2:
+            return 0.0, 0.0
+        first = history[0]
+        last = history[-1]
+        dt = max(1, last.frame_idx - first.frame_idx)
+        scale = float(getattr(self.args, "cache_motion_velocity_scale", 0.5))
+        return (last.cx - first.cx) / dt * scale, (last.cy - first.cy) / dt * scale
+
+    def _box_pair_reliable(self, prev: Observation, cur: Observation) -> bool:
+        """判断相邻两帧检测框是否适合用于速度和计数判断。
+
+        面积、宽高或 y 方向突变通常来自遮挡和检测框分裂，
+        这类观测不用于估计 cache 速度，也可从过线计数中排除。
+        """
+        min_ratio = float(getattr(self.args, "cache_motion_size_ratio_min", 0.65))
+        max_ratio = float(getattr(self.args, "cache_motion_size_ratio_max", 1.5))
+        max_abs_dy = float(getattr(self.args, "cache_motion_max_abs_dy", 40.0))
+        if prev.area <= 1.0 or cur.area <= 1.0 or prev.width <= 1.0 or prev.height <= 1.0:
+            return False
+        area_ratio = cur.area / prev.area
+        width_ratio = cur.width / prev.width
+        height_ratio = cur.height / prev.height
+        if area_ratio < min_ratio or area_ratio > max_ratio:
+            return False
+        if width_ratio < min_ratio or width_ratio > max_ratio:
+            return False
+        if height_ratio < min_ratio or height_ratio > max_ratio:
+            return False
+        if abs(cur.cy - prev.cy) > max_abs_dy:
+            return False
+        return True
+
+    def _reliable_dx_values(self, history: list[Observation]) -> list[float]:
+        dx_values: list[float] = []
+        for prev, cur in zip(history, history[1:]):
+            if not self._box_pair_reliable(prev, cur):
+                continue
+            dt = max(1, cur.frame_idx - prev.frame_idx)
+            dx_values.append((cur.cx - prev.cx) / dt)
+        return dx_values
+
+    def _estimate_reliable_median_dx(self, stable: StableTrack, history_len: int) -> float:
+        min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
+        scale = float(getattr(self.args, "cache_motion_velocity_scale", 0.5))
+        primary_history = stable.history[-(history_len + 1) :]
+        dx_values = self._reliable_dx_values(primary_history)
+        if len(dx_values) < min_samples:
+            fallback_len = max(history_len + 1, int(getattr(self.args, "cache_motion_fallback_history", 20)) + 1)
+            dx_values = self._reliable_dx_values(stable.history[-fallback_len:])
+        if len(dx_values) < min_samples:
+            return 0.0
+        return float(np.median(dx_values)) * scale
+
+    def _reliable_cache_start_obs(self, stable: StableTrack) -> Observation | None:
+        last_obs = stable.last_obs
+        if last_obs is None:
+            return None
+        history_len = max(2, int(getattr(self.args, "cache_motion_fallback_history", 20)))
+        min_area_ratio = float(getattr(self.args, "cache_motion_start_area_ratio", 0.6))
+        history = stable.history[-history_len:]
+        reliable = [obs for obs in history if obs.area > 1.0 and obs.width > 1.0 and obs.height > 1.0]
+        if len(reliable) < 2:
+            return last_obs
+        median_area = float(np.median([obs.area for obs in reliable]))
+        if median_area > 0 and last_obs.area < median_area * min_area_ratio:
+            for obs in reversed(reliable):
+                if obs.area >= median_area * min_area_ratio:
+                    return obs
+        return last_obs
+
+    def _predicted_position_after_lost(self, stable: StableTrack, lost_frames: int) -> tuple[float | None, float | None]:
+        start_obs = self._reliable_cache_start_obs(stable)
+        if start_obs is None:
+            return None, None
+        vx, vy = self._estimate_cache_velocity(stable)
+        frames = max(1, lost_frames)
+        return start_obs.cx + vx * frames, start_obs.cy + vy * frames
+
+    def _predicted_lost_outside_center(self, pred_x: float | None) -> bool:
+        if pred_x is None:
+            return False
+        return pred_x < self.args.center_left or pred_x > self.args.center_right
+
+    def _cached_stables(self) -> list[StableTrack]:
+        return [s for s in self.stable_tracks.values() if s.state == "cache" and s.last_obs is not None]
+
+    def _init_cache_motion(self, stable: StableTrack) -> None:
+        """初始化 stable 进入 cache 后的预测位置和速度。"""
+        stable.cache_pred_outside_frames = 0
+        last_obs = stable.last_obs
+        if last_obs is None:
+            stable.cache_pred_x = None
+            stable.cache_pred_y = None
+            stable.cache_vx = 0.0
+            stable.cache_vy = 0.0
+            return
+        start_obs = self._reliable_cache_start_obs(stable)
+        stable.cache_pred_x = start_obs.cx if start_obs is not None else last_obs.cx
+        stable.cache_pred_y = start_obs.cy if start_obs is not None else last_obs.cy
+        stable.cache_vx, stable.cache_vy = self._estimate_cache_velocity(stable)
+
+    def _update_cache_motion_expire(self, frame_idx: int) -> None:
+        """持续推进 cache 预测位置，预测离开中心区后转入 lost_hold。"""
+        if not getattr(self.args, "enable_cache_motion_expire", False):
+            return
+        min_speed = float(getattr(self.args, "cache_motion_min_speed", 1.0))
+        grace_frames = int(getattr(self.args, "cache_motion_grace_frames", 30))
+        required_outside = int(getattr(self.args, "cache_motion_outside_frames", 3))
+        for stable in list(self.stable_tracks.values()):
+            if stable.state != "cache" or stable.cache_since is None:
+                continue
+            if stable.cache_pred_x is None or stable.cache_pred_y is None:
+                self._init_cache_motion(stable)
+            if stable.cache_pred_x is None or stable.cache_pred_y is None:
+                continue
+            stable.cache_pred_x += stable.cache_vx
+            stable.cache_pred_y += stable.cache_vy
+            speed = float(np.hypot(stable.cache_vx, stable.cache_vy))
+            cache_age = frame_idx - stable.cache_since
+            if speed < min_speed or cache_age < grace_frames:
+                continue
+            outside = stable.cache_pred_x < self.args.center_left or stable.cache_pred_x > self.args.center_right
+            if outside:
+                stable.cache_pred_outside_frames += 1
+            else:
+                stable.cache_pred_outside_frames = 0
+            if stable.cache_pred_outside_frames >= required_outside:
+                pred_x = stable.cache_pred_x
+                pred_y = stable.cache_pred_y
+                vx = stable.cache_vx
+                vy = stable.cache_vy
+                stable.state = "lost_hold"
+                stable.raw_id = None
+                stable.cache_pred_x = None
+                stable.cache_pred_y = None
+                stable.cache_vx = 0.0
+                stable.cache_vy = 0.0
+                stable.cache_pred_outside_frames = 0
+                self._add_lifecycle_event(
+                    frame_idx,
+                    stable,
+                    None,
+                    "cache_motion_lost_hold_no_cache",
+                    extra={
+                        "pred_x": round(pred_x, 2) if pred_x is not None else "",
+                        "pred_y": round(pred_y, 2) if pred_y is not None else "",
+                        "vx": round(vx, 3),
+                        "vy": round(vy, 3),
+                        "cache_age": cache_age,
+                    },
+                )
+
+    def _reconnectable_stables(self, frame_idx: int) -> list[tuple[StableTrack, int, float, float]]:
+        out: list[tuple[StableTrack, int, float, float]] = []
+        for stable in self.stable_tracks.values():
+            if stable.state != "cache" or stable.cache_since is None or stable.last_obs is None:
+                continue
+            cache_age = frame_idx - stable.cache_since
+            pred_x = stable.cache_pred_x if stable.cache_pred_x is not None else stable.last_obs.cx
+            pred_y = stable.cache_pred_y if stable.cache_pred_y is not None else stable.last_obs.cy
+            out.append((stable, cache_age, pred_x, pred_y))
+        return out
+
+    def _best_reconnect_observation(
+        self,
+        raw: RawTrack,
+        stable: StableTrack,
+        pred_x: float,
+        pred_y: float,
+    ) -> tuple[Observation, float, float, float, float]:
+        obs = raw.history[-1]
+        dist_pred = float(np.hypot(obs.cx - pred_x, obs.cy - pred_y))
+        assert stable.last_obs is not None
+        dist_last = float(np.hypot(obs.cx - stable.last_obs.cx, obs.cy - stable.last_obs.cy))
+        iou = bbox_iou(obs.bbox, stable.last_obs.bbox)
+        if not self._is_fast_reconnect_candidate(raw):
+            return obs, dist_pred, dist_last, iou, dist_pred
+
+        best = (obs, dist_pred, dist_last, iou, dist_pred)
+        history = sorted(raw.history, key=lambda x: x.frame_idx)
+        for idx, item in enumerate(history):
+            if idx > 0 and not self._box_pair_reliable(history[idx - 1], item):
+                continue
+            item_dist_pred = float(np.hypot(item.cx - pred_x, item.cy - pred_y))
+            item_dist_last = float(np.hypot(item.cx - stable.last_obs.cx, item.cy - stable.last_obs.cy))
+            item_iou = bbox_iou(item.bbox, stable.last_obs.bbox)
+            if item_dist_pred < best[1]:
+                best = (item, item_dist_pred, item_dist_last, item_iou, dist_pred)
+        return best
+
+    def _reconnect_candidates(self, frame_idx: int, candidates: list[RawTrack], seen_raw_ids: set[int]) -> None:
+        """在候选 raw track 和 cache stable track 之间做一次性最小 cost 匹配。"""
+        candidates = [
+            raw
+            for raw in candidates
+            if raw.stable_id is None
+            and (
+                raw.consecutive_seen > self.args.reconnect_end_frames
+                or self._is_fast_reconnect_candidate(raw)
+            )
+        ]
+        reconnectable = self._reconnectable_stables(frame_idx)
+        if not candidates or not reconnectable:
+            return
+
+        pairs = []
+        for raw in candidates:
+            obs = raw.history[-1]
+            for stable, cache_age, pred_x, pred_y in reconnectable:
+                assert stable.last_obs is not None
+                max_dist = self.args.reconnect_dist_short if cache_age <= self.args.reconnect_short_age else self.args.reconnect_dist_long
+                match_obs, dist_pred, dist_last, iou, current_dist_pred = self._best_reconnect_observation(raw, stable, pred_x, pred_y)
+                if dist_pred > max_dist:
+                    continue
+                cost = dist_pred + self.args.reconnect_iou_weight * (1.0 - iou)
+                pairs.append((cost, dist_pred, dist_last, iou, pred_x, pred_y, cache_age, raw, stable, match_obs, current_dist_pred))
+
+        used_raw: set[int] = set()
+        used_stable: set[int] = set()
+        for cost, dist, dist_last, iou, pred_x, pred_y, cache_age, raw, stable, match_obs, current_dist_pred in sorted(pairs, key=lambda x: x[0]):
+            if raw.raw_id in used_raw or stable.stable_id in used_stable:
+                continue
+            raw.stable_id = stable.stable_id
+            stable.raw_id = raw.raw_id
+            stable.state = "active"
+            stable.cache_since = None
+            stable.cache_pred_x = None
+            stable.cache_pred_y = None
+            stable.cache_vx = 0.0
+            stable.cache_vy = 0.0
+            stable.cache_pred_outside_frames = 0
+            stable.last_seen = raw.last_seen
+            self._append_history(stable, list(raw.history))
+            self._process_count_history(stable, list(raw.history))
+            self._add_lifecycle_event(
+                frame_idx,
+                stable,
+                raw.raw_id,
+                "reconnect",
+                extra={
+                    "cost": round(cost, 3),
+                    "center_dist": round(dist, 3),
+                    "center_dist_pred": round(dist, 3),
+                    "center_dist_last": round(dist_last, 3),
+                    "x": round(match_obs.cx, 2),
+                    "y": round(match_obs.cy, 2),
+                    "score": round(match_obs.score, 4),
+                    "current_dist_pred": round(current_dist_pred, 3),
+                    "pred_x": round(pred_x, 2),
+                    "pred_y": round(pred_y, 2),
+                    "cache_age": cache_age,
+                    "iou": round(iou, 4),
+                },
+            )
+            used_raw.add(raw.raw_id)
+            used_stable.add(stable.stable_id)
+
+    def _create_unmatched_fast_track_stables(self, frame_idx: int, candidates: list[RawTrack]) -> None:
+        """无 cache 可接回时，将满足快速穿越规则的 raw track 升级为 stable id。"""
+        if not getattr(self.args, "enable_fast_track_promote", True):
+            return
+        if self._cached_stables():
+            return
+        for raw in candidates:
+            if raw.stable_id is not None:
+                continue
+            if not self._is_fast_long_track_candidate(raw):
+                continue
+            stable = self._create_stable(raw, frame_idx, "promote_fast_track")
+            self._process_count_history(stable, list(raw.history))
+
+    def _create_unmatched_center_stables(self, frame_idx: int, candidates: list[RawTrack]) -> None:
+        """中心区出生的 raw track 在匹配失败后，根据稳定帧数创建新的 stable id。"""
+        cached_exists = bool(self._cached_stables())
+        for raw in candidates:
+            if raw.stable_id is not None:
+                continue
+            required = self.args.center_create_frames_with_cache if cached_exists else self.args.center_create_frames
+            if raw.born_in_center:
+                required = max(required, self.args.reconnect_end_frames + 1)
+            if raw.consecutive_seen < required:
+                continue
+            stable = self._create_stable(raw, frame_idx, "promote_from_center")
+            history = list(raw.history)
+            self._process_count_history(stable, history)
+            self._process_ghost_count(stable, raw, history, frame_idx)
+
+    def _process_ghost_count(self, stable: StableTrack, raw: RawTrack, observations: list[Observation], frame_idx: int) -> None:
+        """处理遮挡导致的幽灵计数。
+
+        目标从计数线另一侧被遮挡，直到过线后才在中心区重新出现时，
+        普通过线轨迹不存在；该规则将其记录为 ghost count，便于业务侧区分正常计数和遮挡补计数。
+        """
+        if not getattr(self.args, "enable_born_left_ghost", False):
+            return
+        if stable.counted or stable.ghost_counted:
+            return
+        if not raw.born_in_center or not observations:
+            return
+        ordered = sorted(observations, key=lambda x: x.frame_idx)
+        xs = [obs.cx for obs in ordered]
+        first_x = xs[0]
+        create_x = ordered[-1].cx
+        if max(xs) >= self.args.line_x - self.args.born_left_ghost_dead_zone:
+            return
+        if self.args.exit_left <= first_x < self.args.center_left:
+            return
+        if self.args.center_right < first_x <= self.args.exit_right:
+            return
+        if not (self.args.born_left_ghost_min_x <= first_x <= self.args.born_left_ghost_max_x):
+            return
+        if create_x > self.args.born_left_ghost_create_max_x:
+            return
+        if self.args.born_left_ghost_require_leftward and create_x > first_x:
+            return
+        stable.ghost_counted = True
+        self.ghost_right_to_left += 1
+        self.ghost_net_count += 1
+        self.events.append(
+            {
+                "frame": frame_idx,
+                "time_sec": round(frame_idx / self.fps, 3) if self.fps > 0 else "",
+                "stable_id": stable.stable_id,
+                "raw_id": raw.raw_id,
+                "direction": "ghost_right_to_left",
+                "delta": 1,
+                "x": round(create_x, 2),
+                "y": round(ordered[-1].cy, 2),
+                "score": round(ordered[-1].score, 4),
+                "event": "ghost_born_left_after_occlusion",
+                "first_x": round(first_x, 2),
+                "max_x": round(max(xs), 2),
+                "create_x": round(create_x, 2),
+            }
+        )
+
+    def _expire_cache(self, frame_idx: int) -> None:
+        """cache 超过配置 TTL 后结束 stable 生命周期。"""
+        for stable in list(self.stable_tracks.values()):
+            if stable.state != "cache" or stable.cache_since is None:
+                continue
+            if frame_idx - stable.cache_since >= self.args.cache_ttl_frames:
+                stable.state = "dead"
+                stable.destroy_reason = "cache_ttl_expired"
+                self._add_lifecycle_event(frame_idx, stable, None, "destroy_cache_ttl")
+
+    def _append_history(self, stable: StableTrack, observations: list[Observation]) -> None:
+        existing_frames = {obs.frame_idx for obs in stable.history}
+        for obs in observations:
+            if obs.frame_idx not in existing_frames:
+                stable.history.append(obs)
+        stable.history.sort(key=lambda x: x.frame_idx)
+        if len(stable.history) > self.args.stable_history_len:
+            stable.history = stable.history[-self.args.stable_history_len :]
+
+    def _is_count_observation_reliable(self, stable: StableTrack, obs: Observation) -> bool:
+        if not getattr(self.args, "count_filter_box_jumps", True):
+            return True
+        prev_obs = None
+        for item in reversed(stable.history):
+            if item.frame_idx < obs.frame_idx:
+                prev_obs = item
+                break
+        if prev_obs is None:
+            return True
+        return self._box_pair_reliable(prev_obs, obs)
+
+    def _process_count_history(self, stable: StableTrack, observations: list[Observation]) -> None:
+        """按 stable 轨迹历史更新过线计数。
+
+        这里会跳过不可靠观测，避免遮挡导致框中心突变时产生虚假过线。
+        """
+        for obs in sorted(observations, key=lambda x: x.frame_idx):
+            if not self._is_count_observation_reliable(stable, obs):
+                continue
+            cur_side = side_of_line(obs.cx, self.args.line_x, self.args.dead_zone)
+            if cur_side == 0:
+                continue
+            if stable.last_side is None:
+                stable.last_side = cur_side
+                continue
+            if stable.last_side * cur_side < 0:
+                delta = 1 if stable.last_side == 1 and cur_side == -1 else -1
+                direction = "right_to_left" if delta == 1 else "left_to_right"
+                if delta == 1:
+                    self.right_to_left += 1
+                else:
+                    self.left_to_right += 1
+                self.net_count += delta
+                stable.counted = True
+                stable.counted_directions.add(direction)
+                self.event_flash = self.args.flash_frames
+                self.events.append(
+                    {
+                        "frame": obs.frame_idx,
+                        "time_sec": round(obs.frame_idx / self.fps, 3) if self.fps > 0 else "",
+                        "stable_id": stable.stable_id,
+                        "raw_id": obs.raw_id,
+                        "direction": direction,
+                        "delta": delta,
+                        "x": round(obs.cx, 2),
+                        "y": round(obs.cy, 2),
+                        "score": round(obs.score, 4),
+                        "event": "line_cross",
+                    }
+                )
+            stable.last_side = cur_side
+
+    def _add_lifecycle_event(self, frame_idx: int, stable: StableTrack, raw_id: int | None, event_name: str, extra: dict | None = None) -> None:
+        obs = stable.last_obs
+        event = {
+            "frame": frame_idx,
+            "time_sec": round(frame_idx / self.fps, 3) if self.fps > 0 else "",
+            "stable_id": stable.stable_id,
+            "raw_id": "" if raw_id is None else raw_id,
+            "direction": "",
+            "delta": "",
+            "x": "" if obs is None else round(obs.cx, 2),
+            "y": "" if obs is None else round(obs.cy, 2),
+            "score": "" if obs is None else round(obs.score, 4),
+            "event": event_name,
+        }
+        if extra:
+            event.update(extra)
+        self.events.append(event)
+
+    def stable_for_raw(self, raw_id: int) -> StableTrack | None:
+        raw = self.raw_tracks.get(raw_id)
+        if raw is None or raw.stable_id is None:
+            return None
+        return self.stable_tracks.get(raw.stable_id)
+
+    def counts(self) -> dict:
+        active = sum(1 for s in self.stable_tracks.values() if s.state == "active")
+        cached = sum(1 for s in self.stable_tracks.values() if s.state == "cache")
+        held = sum(1 for s in self.stable_tracks.values() if s.state == "lost_hold")
+        dead = sum(1 for s in self.stable_tracks.values() if s.state == "dead")
+        return {
+            "right_to_left": self.right_to_left,
+            "left_to_right": self.left_to_right,
+            "net_count": self.net_count,
+            "ghost_right_to_left": self.ghost_right_to_left,
+            "ghost_left_to_right": self.ghost_left_to_right,
+            "ghost_net_count": self.ghost_net_count,
+            "total_with_ghost": self.net_count + self.ghost_net_count,
+            "formatted_count": f"{self.net_count}+{self.ghost_net_count}" if self.ghost_net_count else str(self.net_count),
+            "stable_created": self.next_stable_id - 1,
+            "stable_active": active,
+            "stable_cached": cached,
+            "stable_held": held,
+            "stable_dead": dead,
+            "raw_seen": len(self.raw_tracks),
+        }
+
+
+
+def observations_from_tracked(frame_idx: int, tracked_result: list) -> list[Observation]:
+    observations: list[Observation] = []
+    for raw_id, tlwh, score, cls_id in tracked_result:
+        if int(cls_id) != 0:
+            continue
+        observations.append(
+            Observation(
+                frame_idx=frame_idx,
+                raw_id=int(raw_id),
+                bbox=tlwh_to_xyxy(tlwh),
+                score=float(score),
+            )
+        )
+    return observations
+
+
+def stable_result_from_tracked(manager: StableTrackManager, tracked_result: list) -> list:
+    output = []
+    for raw_id, tlwh, score, cls_id in tracked_result:
+        if int(cls_id) != 0:
+            output.append((raw_id, tlwh, score, cls_id))
+            continue
+        stable = manager.stable_for_raw(int(raw_id))
+        if stable is None or stable.state != "active":
+            continue
+        output.append((stable.stable_id, tlwh, score, cls_id))
+    return output

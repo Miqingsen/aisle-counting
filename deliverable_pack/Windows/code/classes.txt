@@ -1,7 +1,0 @@
-pig
-human_half
-human_full
-red_bucket
-red_board
-hand
-white_bucket

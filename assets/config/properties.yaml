@@ -1,0 +1,82 @@
+detector:
+  model_path_1280: "assets/weights/best_1280_720.onnx"
+  classes_path: "assets/config/classes.txt"
+  conf_thr: 0.6
+  det_low_thresh: 0.1
+  nms_iou_thresh: 0.5
+
+display:
+  max_width: 1280
+  max_height: 720
+  text_color: [0, 255, 0]
+
+tracker:
+  track_low_thresh: 0.1
+  track_high_thresh: 0.45
+  new_track_thresh: 0.6
+  track_buffer: 30
+  match_thresh: 0.8
+  fuse_score: true
+
+ref_line:
+  point_a: [640, 0]
+  point_b: [640, 720]
+  positive_cross_direction: 1
+
+stable_tracker:
+  frame_width: 1280
+  frame_height: 736
+  center_left: 280
+  center_right: 1000
+  exit_left: 250
+  exit_right: 1030
+  raw_stable_frames: 30
+  promote_crossed_center_raw: true
+  reconnect_start_frames: 30
+  reconnect_end_frames: 40
+  center_create_frames: 40
+  center_create_frames_with_cache: 50
+  stable_lost_frames: 30
+  cache_ttl_frames: 250
+  reconnect_short_age: 50
+  reconnect_dist_short: 420
+  reconnect_dist_long: 540
+  reconnect_iou_weight: 80.0
+  stable_history_len: 300
+  enable_fast_track_reconnect: true
+  enable_fast_track_promote: true
+  fast_track_min_frames: 25
+  fast_track_min_displacement: 360
+  fast_track_require_line_cross: true
+  fast_track_require_reliable_boxes: true
+  enable_fast_exit_reconnect: true
+  fast_exit_min_frames: 25
+  fast_exit_min_displacement: 360
+  dead_zone: 0.0
+  count_once: false
+  flash_frames: 5
+  enable_cache_motion_expire: true
+  cache_motion_history: 8
+  cache_motion_velocity_mode: "median_dx"
+  cache_motion_velocity_scale: 0.5
+  cache_motion_min_speed: 1.0
+  cache_motion_size_ratio_min: 0.65
+  cache_motion_size_ratio_max: 1.5
+  cache_motion_max_abs_dy: 40.0
+  cache_motion_min_reliable_samples: 3
+  cache_motion_fallback_history: 20
+  cache_motion_start_area_ratio: 0.6
+  count_filter_box_jumps: true
+  cache_motion_grace_frames: 30
+  cache_motion_outside_frames: 3
+  enable_born_left_ghost: true
+  born_left_ghost_min_x: 280.0
+  born_left_ghost_max_x: 640.0
+  born_left_ghost_create_max_x: 640.0
+  born_left_ghost_dead_zone: 0.0
+  born_left_ghost_require_leftward: true
+
+visualization:
+  mode: "original"
+  output_width: 1280
+  output_height: 720

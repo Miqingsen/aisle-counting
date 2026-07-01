@@ -1,411 +1,266 @@
-# 过道点数项目 README
+# 过道点数服务
 
-## 1. 项目简介
+`number-of-aisle-points` 是面向猪舍过道场景的视觉点数服务。当前项目保留算法层和服务层分离：算法层负责检测、跟踪和计数，服务层负责 HTTP/WebSocket 接入、任务状态、并发准入、内存保护、视频发布和平台回调。
 
-`number-of-aisle-points` 是面向猪舍过道场景的视觉点数项目，包含算法交付包和服务化接口两部分。
+当前主链路是：
 
-项目主要目录：
+- 历史视频点数：`POST /api/v1/history/process`
+- 实时 RTSP 点数：`POST /api/v1/video/realtime/process`
 
-1. `deliverable_pack/`
-   算法交付包，包含 Linux、Windows、TensorRT 等版本的检测、跟踪、OCR 和平台运行代码。
-2. `service/`
-   FastAPI 服务层，负责实时点数、历史视频点数、任务排队、进度上报、回调、并发控制、内存保护和统一视频点数流水线。
-3. `weights/`
-   当前服务使用的 ONNX 权重。
+WebSocket 二进制帧点数已作为旧平台兼容入口保留，但不作为新接入的推荐主链路。
 
-当前服务已经从“算法脚本交付”升级为“可对接、可观测、可回调、可运维”的服务系统。
-
-## 2. 当前版本重点
-
-当前代码最重要的变化是：历史视频和实时点数都已经接入统一视频点数流水线。
-
-核心实现：
+## 当前项目结构
 
 ```text
-service/pipelines/video_count_pipeline.py
+number-of-aisle-points/
+  README.md
+  .env.example
+  aisle_count/        算法包：检测、追踪、计数、历史/实时流水线
+  service/            服务包：FastAPI、接口、任务、队列、回调、资源保护
+  assets/             权重、类别文件、算法配置
+  docs/               当前项目文档
+  outputs/            运行输出，服务启动或任务运行时生成
 ```
 
-当前默认形态：
+核心边界：
+
+| 模块 | 职责 |
+| --- | --- |
+| `aisle_count.algorithm.detection` | ONNX 推理、letterbox、YOLO 后处理、NMS、other 类遮挡 mask |
+| `aisle_count.algorithm.tracking` | ByteTrack 适配、stable id 生命周期、遮挡重连、快速目标补计数 |
+| `aisle_count.engine` | `CountingEngine`，统一串联 detector、tracker、stable manager |
+| `aisle_count.pipeline` | 历史视频流水线、实时 RTSP 流水线、公共视频处理工具 |
+| `service.api` | HTTP 和 WebSocket 路由 |
+| `service.tasks` | 内存态任务、队列、并发管理、内存监控、紧急保护 |
+| `service.callbacks` | 平台完成回调和实时预览地址回调 |
+
+## 当前算法约定
 
 ```text
-统一多阶段流水线
-+ 中心裁剪 ONNX 检测器
-+ 1280 输入尺寸
-+ 多推理引擎并行
-+ ffmpeg 长驻录制 writer
+权重:        assets/weights/best_1280_720.onnx
+业务画面:    1280x720
+模型输入:    1280x736
+预处理:      全屏 letterbox，不做中心裁剪
+计数线:      中心竖线 x=640
+计数类别:    pig
+辅助类别:    human/board 等 other 类只用于遮挡和异常帧，不进入计数 tracker
 ```
 
-当前最值得关注的能力：
-
-- 历史视频全帧点数，不靠跳帧换速度。
-- 历史视频默认 PyAV/libavcodec 解码。
-- 实时点数默认 ffmpeg 长驻解码，输出 1280x1280 BGR。
-- 历史和实时共用预处理、并行推理、有序跟踪、计数、录制 worker。
-- 实时 WebSocket 默认偏 `stats_only`，视频预览/留存走 ffmpeg writer、RTMP/HTTP-FLV 或最终 mp4。
-- 历史任务支持排队、进度查询、异常帧和回调。
-- 实时任务支持并发准入、emergency memory guard 和快速释放。
-
-快速了解当前状态，优先看：
-
-- `service/docs/00_只看这5份就能上手.md`
-- `service/docs/00_视频点数流水线主文档.md`
-- `service/docs/00_实时点数内存保护主文档.md`
-- `service/docs/README.md`
-
-## 3. 迭代成果看板
-
-| 主题 | 过去状态 | 当前状态 | 价值 |
-| --- | --- | --- | --- |
-| 历史视频处理 | 服务层自管读帧、推理、写盘 | PyAV 解码 + 统一多阶段流水线 | 阶段职责清楚，便于定位瓶颈 |
-| 实时点数处理 | WebSocket 链路和历史链路分开维护 | WebSocket/RTSP 输入统一进 `video_count_pipeline` | 历史和实时共用优化成果 |
-| 推理 | 单链路批量能力有限 | 多 `DetectionEngine` 并行 | 提升吞吐，保留有序跟踪计数 |
-| 视频输出 | OpenCV 写盘、尾部转码、帧缓存压力大 | ffmpeg 长驻 writer，可本地录制/可选推流 | 减少主流程阻塞和尾部转码 |
-| 实时输出 | 容易把图像回传压在 WebSocket 上 | 默认 `stats_only`，视频走播放地址/录制文件 | 降低网络和编码压力 |
-| 稳定性 | emergency 偏“断连接” | 并发准入 + emergency guard + 服务实例快速释放 | 降低共享机器风险 |
-| 文档体系 | 阶段文档分散 | 00 主文档 + 分类目录 + 迭代记录 | 更适合交接和维护 |
-
-## 4. 架构概览
-
-```mermaid
-flowchart LR
-    A[WebSocket 二进制帧] --> P[video_count_pipeline]
-    B[HTTP 提交 RTSP 任务] --> P
-    C[历史视频 URL/本地文件] --> H[HistoryVideoService]
-    H --> P
-
-    P --> D[decode]
-    D --> E[preprocess]
-    E --> F[parallel inference]
-    F --> G[ordered tracking/counting]
-    G --> R[record/final]
-
-    R --> S[统计/进度]
-    R --> V[ffmpeg writer]
-    R --> X[异常帧]
-
-    S --> CB[平台回调/查询]
-    V --> O[mp4 / RTMP / HTTP-FLV]
-    X --> CB
-```
-
-## 5. 两条主业务链路
-
-### 5.1 实时点数
-
-入口包括：
+检测后处理当前沿用 `tmp/bytetrack_stable_count_onnx.py` 的 ONNX 版 NMS 方式：
 
 ```text
-WebSocket: /api/v1/video/ws/video/{stream_id}
-HTTP RTSP: /api/v1/video/realtime/process
+YOLO raw output
+  -> pig 类按 det_low_thresh 过滤
+  -> xywh 转 xyxy / NMSBoxes 所需 xywh
+  -> cv2.dnn.NMSBoxes(score_threshold=det_low_thresh, nms_threshold=nms_iou_thresh)
+  -> 坐标从 letterbox 输入还原到 1280x720
 ```
 
-当前链路：
+主链路不再使用原项目 `DetectionFilter.filter_boxes_nms` 的中位数面积过滤、包含过滤或 class-aware 聚类 NMS。
+
+默认 ByteTrack 参数：
 
 ```text
-WebSocket bytes 或 RTSP 拉流
-    -> ffmpeg 解码为 1280x1280 BGR
-    -> decode_q
-    -> pre_worker
-    -> parallel_infer_worker
-    -> ordered_track_worker
-    -> final_worker
-    -> stats WebSocket / ffmpeg writer / 回调
+TRACK_LOW_THRESH=0.1
+TRACK_HIGH_THRESH=0.45
+NEW_TRACK_THRESH=0.6
 ```
 
-关键行为：
+stable tracker 位于 ByteTrack raw id 之上，用于处理遮挡、断轨、检测框分裂、快速穿越中心区和幽灵计数。
 
-- `REALTIME_DECODER=ffmpeg`。
-- `REALTIME_OUTPUT_MODE=stats_only`。
-- `REALTIME_NEED_RECORD=true` 时由 ffmpeg writer 生成视频。
-- 配置推流输出时，可返回 `playUrl/flvUrl` 作为实时预览地址。
+## 快速启动
 
-### 5.2 历史视频点数
+```bash
+cd /mnt/sdc/deepseek_vllm/fengshuisheng/Project-Refactoring/number-of-aisle-points
+/mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python -m service.app
+```
 
-入口：
+默认访问地址：
+
+```text
+API:   http://192.168.3.159:8000
+Docs:  http://192.168.3.159:8000/docs
+Video: http://192.168.3.159:8000/videos
+```
+
+服务启动时不会立即加载 ONNX 模型。历史任务、实时任务或 WebSocket 兼容任务真正开始处理帧时才会加载模型。
+
+## 主要接口
+
+### 历史视频点数
 
 ```text
 POST /api/v1/history/process
 ```
 
-当前链路：
-
-```text
-下载/读取历史视频
-    -> ffprobe/OpenCV 探测元数据
-    -> PyAV/libavcodec 解码
-    -> 统一流水线
-    -> 计数统计/异常帧/输出视频
-    -> 平台回调
-```
-
-关键行为：
-
-- 历史任务保持全帧处理。
-- `HISTORY_PARALLEL_INFER_ENGINES=4`。
-- `HISTORY_FFMPEG_RECORD_WRITER=true`。
-- `need_video=false` 时跳过录制路径，仅计数。
-
-## 6. 当前核心能力清单
-
-| 能力 | 当前状态 |
-| --- | --- |
-| 实时 WebSocket 点数 | 已支持 |
-| HTTP 提交 RTSP 实时点数 | 已支持 |
-| 历史视频点数 | 已支持 |
-| 历史任务排队 | 已支持 |
-| 任务进度查询 | 已支持 |
-| 异常帧保存与回调 | 已支持 |
-| 中心裁剪 ONNX 检测器 | 已支持 
-| 多推理引擎并行 | 已支持 |
-| ffmpeg 长驻录制 writer | 已支持 |
-| 实时 emergency 内存保护 | 已支持 |
-
-## 7. 当前目录结构
-
-```text
-number-of-aisle-points/
-├── README.md
-├── AGENTS.md
-├── deliverable_pack/
-│   ├── Linux/
-│   ├── Linux_with_TensorRT/
-│   └── Windows/
-├── service/
-│   ├── app.py
-│   ├── README.md
-│   ├── api/
-│   ├── core/
-│   ├── docs/
-│   ├── engine/
-│   ├── pipelines/
-│   ├── schemas/
-│   ├── services/
-│   ├── tests/
-│   └── utils/
-├── weights/
-└── logs/
-```
-
-| 目录 | 作用 |
-| --- | --- |
-| `deliverable_pack/` | 算法原始交付包与平台版本实现 |
-| `service/api/` | HTTP / WebSocket 路由和请求入口 |
-| `service/services/` | 历史任务、实时任务、回调、生命周期编排 |
-| `service/pipelines/` | 统一视频点数流水线 |
-| `service/engine/` | 检测引擎、模型推理适配、计数逻辑封装 |
-| `service/utils/` | 排队、并发、进度、内存保护 |
-| `service/docs/` | 当前主文档、接口文档、方案和迭代记录 |
-| `weights/` | 当前服务使用的模型权重 |
-
-## 8. 当前算法与模型状态
-
-当前 service 默认使用中心裁剪 ONNX 检测器：
-
-```text
-YoloOnnxCropDetector
-```
-
-常用权重：
-
-```text
-weights/best_640.onnx
-weights/best_1280.onnx
-```
-
-当前默认更偏 1280 输入尺寸：
-
-```text
-HISTORY_FORCE_MODEL_SIZE=1280
-REALTIME_FORCE_MODEL_SIZE=1280
-```
-
-详细配置以 `service/core/config.py` 和实际 `.env` 为准。
-
-## 9. 快速启动
-
-### 9.1 安装依赖
-
-```bash
-cd number-of-aisle-points/service
-pip install -r requirements.txt
-```
-
-确保系统可用：
-
-```bash
-ffmpeg -version
-ffprobe -version
-```
-
-### 9.2 检查配置
-
-重点文件：
-
-```text
-service/.env
-deliverable_pack/Linux/code/properties.yaml
-```
-
-常看配置：
-
-```text
-HISTORY_*
-REALTIME_*
-MAX_CONCURRENT_STREAMS
-EMERGENCY_MEMORY_THRESHOLD
-VIDEO_OUTPUT_DIR
-VIDEO_BASE_URL
-```
-
-### 9.3 启动服务
-
-```bash
-cd number-of-aisle-points
-export PYTHONPATH="${PYTHONPATH}:$(pwd)"
-uvicorn service.app:app --host 0.0.0.0 --port 8000 --reload
-```
-
-或：
-
-```bash
-cd number-of-aisle-points/service
-export PYTHONPATH="${PYTHONPATH}:$(pwd)/.."
-python app.py
-```
-
-启动后访问：
-
-```text
-http://127.0.0.1:8000/docs
-http://127.0.0.1:8000/api/v1/health
-```
-
-## 10. 常用接口
-
-### 10.1 实时 WebSocket
-
-```text
-ws://{host}:{port}/api/v1/video/ws/video/{stream_id}
-```
-
-常见控制消息：
+请求示例：
 
 ```json
-{ "type": "start", "config": { "ref_line": { "point_a": [0, 768], "point_b": [1280, 768] } } }
-{ "type": "get_stats" }
-{ "type": "heartbeat" }
-{ "type": "stop" }
+{
+  "taskId": "337",
+  "videoUrl": "http://example.com/input.mp4",
+  "needVideo": true,
+  "config": {}
+}
 ```
 
-### 10.2 HTTP 提交实时 RTSP 任务
+字段同时兼容 `task_id/video_url/need_video`。
+
+### 实时 RTSP 点数
 
 ```text
 POST /api/v1/video/realtime/process
 ```
 
-用于服务端主动拉摄像头 RTSP 流，适合不走 WebSocket 推帧的接入方式。
-
-### 10.3 历史视频处理
-
-```text
-POST /api/v1/history/process
-```
-
-示例：
+请求示例：
 
 ```json
 {
-  "task_id": "task_001",
-  "video_url": "http://example.com/demo.mp4",
-  "need_video": true,
+  "taskId": "336",
+  "streamIp": "192.168.1.10",
+  "streamPort": "554",
+  "username": "admin",
+  "password": "password",
+  "startTime": "2026-07-01 10:01:00",
+  "endTime": "2026-07-01 10:02:00",
+  "needVideo": true,
   "config": {
-    "ref_line": {
-      "point_a": [0, 768],
-      "point_b": [1280, 768]
-    },
-    "positive_cross_direction": 1
+    "rtsp_transport": "tcp"
   }
 }
 ```
 
-### 10.4 进度查询
+实时任务会按开始/结束时间拉流，到结束时间后停止并回调。
+
+### WebSocket 二进制兼容入口
 
 ```text
-GET /api/v1/progress/tasks/{task_id}/progress
+WS /api/v1/video/ws/video/{stream_id}
+```
+
+支持：
+
+- 文本 JSON 控制消息：`start/get_stats/heartbeat/stop`
+- 二进制 JSON 控制消息容错
+- JPEG/PNG/BMP/WebP 图片帧
+- H264/H265 Annex-B 裸码流
+
+该入口仅用于兼容旧平台推帧方式。新实时接入优先使用 HTTP RTSP 接口。
+
+### 任务进度和资源状态
+
+```text
 GET /api/v1/progress/tasks/progress/all
+GET /api/v1/video/streams/capacity
+GET /api/v1/video/streams/active
+GET /api/v1/health
 ```
 
-## 11. 运行与稳定性机制
+## 输出目录
 
-当前 service 除了算法本身，还提供：
+| 输出 | 路径 |
+| --- | --- |
+| 对外视频 | `outputs/videos` |
+| 历史任务工作目录 | `outputs/history_tasks/{task_id}` |
+| 实时任务工作目录 | `outputs/realtime_tasks/{task_id}` |
+| 日志目录 | `outputs/logs` |
+| 本地测试输出 | 测试命令指定的 `--output-dir` |
 
-1. 并发准入控制。
-2. 历史任务 FIFO 排队。
-3. 任务进度上报。
-4. 运行中统计和性能日志。
-5. emergency memory guard。
-6. 实时服务 `stop/emergency_stop/cleanup` 快速释放。
-7. 异常帧保存和平台回调。
-
-共享测试机建议保守运行：
-
-- 降低 `MAX_CONCURRENT_STREAMS`。
-- 避免历史大视频回归和实时长跑同时压测。
-- 开启录制或推流时重点看 `record_q`、RSS 和 GPU 使用。
-
-## 12. 文档体系
-
-当前 `service/docs/` 主入口：
+对外视频 URL 一般形如：
 
 ```text
-service/docs/
-├── 00_只看这5份就能上手.md
-├── 00_视频点数流水线主文档.md
-├── 00_实时点数内存保护主文档.md
-├── 01_功能与接口/
-├── 02_方案设计/
-├── 03_迭代记录/
-├── 04_历史归档/
-└── README.md
+http://192.168.3.159:8000/videos/{filename}.mp4
 ```
 
-推荐阅读顺序：
+## 常用测试命令
 
-1. `service/docs/00_只看这5份就能上手.md`
-2. `service/docs/00_视频点数流水线主文档.md`
-3. `service/docs/00_实时点数内存保护主文档.md`
-4. `service/docs/03_迭代记录/2026-05-18_视频点数流水线优化总结.md`
-5. `service/docs/README.md`
+### 编译检查
 
-## 13. 常见维护场景
+```bash
+cd /mnt/sdc/deepseek_vllm/fengshuisheng/Project-Refactoring/number-of-aisle-points
+/mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python -m compileall -q service aisle_count
+```
 
-### 验证视频点数流水线
+### 服务路由 smoke
 
-优先看：
+服务启动后执行：
 
-- `service/docs/00_视频点数流水线主文档.md`
-- `service/docs/03_迭代记录/2026-05-18_视频点数流水线优化总结.md`
-- `service/tests/run_local_history_regression.py`
+```bash
+/mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python service/tests/test_routes_smoke.py   --base-url http://127.0.0.1:8000
+```
 
-### 排查实时任务内存上涨
+### 本地历史视频回归
 
-优先看：
+```bash
+/mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python aisle_count/tests/test_local_video.py   --video-dir /mnt/sdc/deepseek_vllm/fengshuisheng/number-of-aisle-points/tmp/V   --output-dir outputs/test_local_video
+```
 
-- `service/docs/00_实时点数内存保护主文档.md`
-- `service/utils/emergency_memory_guard.py`
-- `service/utils/concurrency_manager.py`
-- `service/services/video_service.py`
+### WebSocket 二进制 smoke
 
-### 对接历史任务
+服务重启到当前代码后执行：
 
-优先看：
+```bash
+/mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python service/tests/test_ws_binary_smoke.py   --base-url http://127.0.0.1:8000   --stream-id ws_smoke   --task-id ws_smoke
+```
 
-- `service/docs/01_功能与接口/01_历史视频点数功能说明.md`
-- `service/docs/01_功能与接口/02_进度上报接口文档.md`
-- `service/docs/01_功能与接口/03_任务排队接口文档.md`
+## 配置入口
 
-## 14. README 维护原则
+主要配置文件：
 
-根 README 只保留项目总览、当前主链路、快速启动和文档入口。
+```text
+.env.example
+assets/config/properties.yaml
+```
 
-阶段性性能实验、事故复盘和详细方案放到 `service/docs/03_迭代记录/` 或 `service/docs/02_方案设计/`，不要继续堆回根 README。
+常用配置：
+
+| 配置 | 说明 |
+| --- | --- |
+| `ONNX_MODEL_PATH_1280` | ONNX 权重路径 |
+| `DETECTOR_CONFIG_PATH` | 算法配置文件 |
+| `VIDEO_OUTPUT_DIR` | 对外视频目录 |
+| `REALTIME_RECORD_STREAM_OUTPUT` | 实时推流 RTMP 输出 |
+| `REALTIME_RECORD_STREAM_PLAY_BASE_URL` | HTTP-FLV 播放 base URL |
+| `MAX_CONCURRENT_STREAMS` | 最大并发实时流 |
+| `MAX_SYSTEM_MEMORY_PERCENT` | 接收新流的系统内存阈值 |
+| `EMERGENCY_MEMORY_THRESHOLD` | 紧急内存保护阈值 |
+| `CALLBACK_ENV` | beta/online 回调环境 |
+
+## 文档入口
+
+更详细的说明放在 `docs/`：
+
+```text
+docs/
+  README.md
+  00_快速上手.md
+  00_视频点数流水线主文档.md
+  01_功能与接口/
+  02_架构与实现/
+  03_运维与测试/
+```
+
+推荐阅读：
+
+1. `docs/00_快速上手.md`
+2. `docs/00_视频点数流水线主文档.md`
+3. `docs/01_功能与接口/01_历史视频点数接口.md`
+4. `docs/01_功能与接口/02_实时RTSP点数接口.md`
+5. `docs/02_架构与实现/02_算法链路.md`
+6. `docs/03_运维与测试/04_常见问题排障.md`
+
+## 当前不作为主链路的内容
+
+以下能力当前不作为主链路维护：
+
+- Hikvision SDK 直连。
+- OCR 时间戳识别。
+- TensorRT 推理。
+- 客户端长期 WebSocket 推帧作为新实时主链路。
+- 旧中心裁剪 `1280x1280` 链路。
+
+如果后续恢复这些能力，需要先明确业务必要性，再补接口、配置和回归测试。
+
+## README 维护原则
+
+根 README 只保留项目总览、当前主链路、快速启动、测试命令和文档入口。接口细节、流水线实现、排障过程放入 `docs/`，避免根 README 重新变成历史记录堆积。
