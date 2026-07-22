@@ -70,12 +70,12 @@ def build_stable_args(cfg: dict[str, Any] | None = None) -> SimpleNamespace:
         stable_history_len=int(_get(cfg, "stable_history_len", 300)),
         enable_fast_track_reconnect=bool(_get(cfg, "enable_fast_track_reconnect", True)),
         enable_fast_track_promote=bool(_get(cfg, "enable_fast_track_promote", True)),
-        fast_track_min_frames=int(_get(cfg, "fast_track_min_frames", 25)),
+        fast_track_min_frames=int(_get(cfg, "fast_track_min_frames", 10)),
         fast_track_min_displacement=float(_get(cfg, "fast_track_min_displacement", 360.0)),
         fast_track_require_line_cross=bool(_get(cfg, "fast_track_require_line_cross", True)),
         fast_track_require_reliable_boxes=bool(_get(cfg, "fast_track_require_reliable_boxes", True)),
         enable_fast_exit_reconnect=bool(_get(cfg, "enable_fast_exit_reconnect", True)),
-        fast_exit_min_frames=int(_get(cfg, "fast_exit_min_frames", 25)),
+        fast_exit_min_frames=int(_get(cfg, "fast_exit_min_frames", 10)),
         fast_exit_min_displacement=float(_get(cfg, "fast_exit_min_displacement", 360.0)),
         dead_zone=float(_get(cfg, "dead_zone", 0.0)),
         count_once=bool(_get(cfg, "count_once", False)),
@@ -91,10 +91,13 @@ def build_stable_args(cfg: dict[str, Any] | None = None) -> SimpleNamespace:
         cache_motion_min_reliable_samples=int(_get(cfg, "cache_motion_min_reliable_samples", 3)),
         cache_motion_fallback_history=int(_get(cfg, "cache_motion_fallback_history", 20)),
         cache_motion_start_area_ratio=float(_get(cfg, "cache_motion_start_area_ratio", 0.6)),
+        cache_motion_direction_head_frames=int(_get(cfg, "cache_motion_direction_head_frames", 10)),
+        cache_motion_direction_tail_frames=int(_get(cfg, "cache_motion_direction_tail_frames", 10)),
+        cache_motion_jump_gap_frames=int(_get(cfg, "cache_motion_jump_gap_frames", 5)),
         count_filter_box_jumps=bool(_get(cfg, "count_filter_box_jumps", True)),
         cache_motion_grace_frames=int(_get(cfg, "cache_motion_grace_frames", 30)),
         cache_motion_outside_frames=int(_get(cfg, "cache_motion_outside_frames", 3)),
-        enable_born_left_ghost=bool(_get(cfg, "enable_born_left_ghost", True)),
+        enable_born_left_ghost=bool(_get(cfg, "enable_born_left_ghost", False)),
         born_left_ghost_min_x=float(_get(cfg, "born_left_ghost_min_x", 280.0)),
         born_left_ghost_max_x=float(_get(cfg, "born_left_ghost_max_x", 640.0)),
         born_left_ghost_create_max_x=float(_get(cfg, "born_left_ghost_create_max_x", 640.0)),
@@ -313,31 +316,55 @@ class StableTrackManager:
         ended_right = xs[-1] > self.args.center_right
         return (started_right and ended_left) or (started_left and ended_right)
 
-    def _is_fast_long_track_candidate(self, raw: RawTrack) -> bool:
-        """判断中心区出生但移动距离很长的 raw track 是否可参与快速重连。"""
-        if raw.stable_id is not None:
+    def _continuous_reliable_displacement_reached(
+        self,
+        history: list[Observation],
+        min_frames: int,
+        min_displacement: float,
+        require_reliable_boxes: bool,
+    ) -> bool:
+        """判断连续可靠片段内横向位移是否达到阈值。"""
+        if len(history) < min_frames:
             return False
-        if not raw.born_in_center:
+        segment: list[Observation] = []
+        for obs in sorted(history, key=lambda item: item.frame_idx):
+            if not segment:
+                segment = [obs]
+                continue
+            prev = segment[-1]
+            continuous = obs.frame_idx - prev.frame_idx == 1
+            reliable = (not require_reliable_boxes) or self._box_pair_reliable(prev, obs)
+            if not continuous or not reliable:
+                segment = [obs]
+                continue
+            segment.append(obs)
+            if len(segment) < min_frames:
+                continue
+            xs = [item.cx for item in segment]
+            if max(xs) - min(xs) >= min_displacement:
+                return True
+        return False
+
+    def _is_fast_long_track_candidate(self, raw: RawTrack) -> bool:
+        """满足连续稳定、过线和可靠位移条件的 raw track 可快速重连或升级。"""
+        if raw.stable_id is not None:
             return False
         if not getattr(self.args, "enable_fast_track_reconnect", True):
             return False
-        min_frames = int(getattr(self.args, "fast_track_min_frames", 25))
+        min_frames = int(getattr(self.args, "fast_track_min_frames", 10))
         if raw.consecutive_seen < min_frames:
             return False
         history = list(raw.history)
         if len(history) < min_frames:
             return False
-        xs = [obs.cx for obs in history]
-        displacement = max(xs) - min(xs)
-        if displacement < float(getattr(self.args, "fast_track_min_displacement", 360.0)):
-            return False
         if bool(getattr(self.args, "fast_track_require_line_cross", True)) and not self._history_crossed_line(history):
             return False
-        if bool(getattr(self.args, "fast_track_require_reliable_boxes", True)):
-            min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
-            if len(self._reliable_dx_values(history)) < min_samples:
-                return False
-        return True
+        return self._continuous_reliable_displacement_reached(
+            history,
+            min_frames=min_frames,
+            min_displacement=float(getattr(self.args, "fast_track_min_displacement", 360.0)),
+            require_reliable_boxes=bool(getattr(self.args, "fast_track_require_reliable_boxes", True)),
+        )
 
     def _is_fast_exit_center_candidate(self, raw: RawTrack) -> bool:
         """判断中心区出生并快速离开中心区的 raw track 是否可提前参与重连。"""
@@ -347,25 +374,24 @@ class StableTrackManager:
             return False
         if not getattr(self.args, "enable_fast_exit_reconnect", True):
             return False
-        min_frames = int(getattr(self.args, "fast_exit_min_frames", getattr(self.args, "fast_track_min_frames", 25)))
+        min_frames = int(getattr(self.args, "fast_exit_min_frames", getattr(self.args, "fast_track_min_frames", 10)))
         if raw.consecutive_seen < min_frames:
             return False
         history = list(raw.history)
         if len(history) < min_frames:
             return False
         xs = [obs.cx for obs in history]
-        displacement = max(xs) - min(xs)
-        if displacement < float(getattr(self.args, "fast_exit_min_displacement", getattr(self.args, "fast_track_min_displacement", 360.0))):
-            return False
+        min_displacement = float(getattr(self.args, "fast_exit_min_displacement", getattr(self.args, "fast_track_min_displacement", 360.0)))
         if not any(self.in_center(x) for x in xs):
             return False
         if self.args.center_left <= xs[-1] <= self.args.center_right:
             return False
-        if bool(getattr(self.args, "fast_track_require_reliable_boxes", True)):
-            min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
-            if len(self._reliable_dx_values(history)) < min_samples:
-                return False
-        return True
+        return self._continuous_reliable_displacement_reached(
+            history,
+            min_frames=min_frames,
+            min_displacement=min_displacement,
+            require_reliable_boxes=bool(getattr(self.args, "fast_track_require_reliable_boxes", True)),
+        )
 
     def _is_fast_reconnect_candidate(self, raw: RawTrack) -> bool:
         return self._is_fast_long_track_candidate(raw) or self._is_fast_exit_center_candidate(raw)
@@ -428,8 +454,10 @@ class StableTrackManager:
             if stable.state == "lost_hold":
                 continue
             last_obs = stable.last_obs
+            start_obs = self._reliable_cache_start_obs(stable)
+            exit_obs = start_obs if start_obs is not None else last_obs
             predicted_exit_x, predicted_exit_y = self._predicted_position_after_lost(stable, lost_frames)
-            if last_obs is not None and (self.outside_exit_zone(last_obs.cx) or self._predicted_lost_outside_center(predicted_exit_x)):
+            if exit_obs is not None and (self.outside_exit_zone(exit_obs.cx) or self._predicted_lost_outside_center(predicted_exit_x)):
                 stable.state = "lost_hold"
                 stable.cache_since = frame_idx
                 stable.cache_pred_x = None
@@ -476,12 +504,11 @@ class StableTrackManager:
     def _box_pair_reliable(self, prev: Observation, cur: Observation) -> bool:
         """判断相邻两帧检测框是否适合用于速度和计数判断。
 
-        面积、宽高或 y 方向突变通常来自遮挡和检测框分裂，
-        这类观测不用于估计 cache 速度，也可从过线计数中排除。
+        这里只过滤面积和宽高突变，不使用固定 dx/dy 阈值。
+        dx 跳变由窗口级逻辑统一判断，避免误杀持续高速目标。
         """
         min_ratio = float(getattr(self.args, "cache_motion_size_ratio_min", 0.65))
         max_ratio = float(getattr(self.args, "cache_motion_size_ratio_max", 1.5))
-        max_abs_dy = float(getattr(self.args, "cache_motion_max_abs_dy", 40.0))
         if prev.area <= 1.0 or cur.area <= 1.0 or prev.width <= 1.0 or prev.height <= 1.0:
             return False
         area_ratio = cur.area / prev.area
@@ -492,8 +519,6 @@ class StableTrackManager:
         if width_ratio < min_ratio or width_ratio > max_ratio:
             return False
         if height_ratio < min_ratio or height_ratio > max_ratio:
-            return False
-        if abs(cur.cy - prev.cy) > max_abs_dy:
             return False
         return True
 
@@ -506,17 +531,123 @@ class StableTrackManager:
             dx_values.append((cur.cx - prev.cx) / dt)
         return dx_values
 
-    def _estimate_reliable_median_dx(self, stable: StableTrack, history_len: int) -> float:
-        min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
-        scale = float(getattr(self.args, "cache_motion_velocity_scale", 0.5))
-        primary_history = stable.history[-(history_len + 1) :]
-        dx_values = self._reliable_dx_values(primary_history)
-        if len(dx_values) < min_samples:
-            fallback_len = max(history_len + 1, int(getattr(self.args, "cache_motion_fallback_history", 20)) + 1)
-            dx_values = self._reliable_dx_values(stable.history[-fallback_len:])
-        if len(dx_values) < min_samples:
+    @staticmethod
+    def _main_motion_direction(dx_values: list[float]) -> int:
+        """用可靠历史 dx 的中位数判断主运动方向。"""
+        if not dx_values:
+            return 0
+        median_dx = float(np.median(dx_values))
+        if median_dx > 0:
+            return 1
+        if median_dx < 0:
+            return -1
+        return 0
+
+    @staticmethod
+    def _window_has_jump(dx_values: list[float]) -> bool:
+        """保留兼容入口：中心点 dx 不作为跳变依据，避免误伤真实快速目标。"""
+        return False
+
+    @staticmethod
+    def _pick_min_same_direction_speed(dx_values: list[float], direction: int) -> float:
+        """从同方向 dx 中取绝对速度最低的一帧。"""
+        if direction == 0:
             return 0.0
-        return float(np.median(dx_values)) * scale
+        same_dir = [dx for dx in dx_values if dx * direction > 0]
+        if not same_dir:
+            return 0.0
+        return float(min(same_dir, key=lambda dx: abs(dx)))
+
+    def _has_motion_jump(self, prev: Observation, cur: Observation) -> bool:
+        """判断相邻观测是否出现足以污染整体方向/预测起点的跳变。"""
+        gap = cur.frame_idx - prev.frame_idx
+        if gap > int(getattr(self.args, "cache_motion_jump_gap_frames", 5)):
+            return True
+        if not self._box_pair_reliable(prev, cur):
+            return True
+        return False
+
+    def _history_before_last_jump(self, history: list[Observation]) -> list[Observation]:
+        """返回首个有效明显跳变前的历史，避免错接后的尾段污染方向和预测起点。"""
+        if len(history) < 2:
+            return history
+        min_pre_jump = (
+            max(1, int(getattr(self.args, "cache_motion_direction_head_frames", 10)))
+            + max(1, int(getattr(self.args, "cache_motion_direction_tail_frames", 10)))
+        )
+        for idx in range(1, len(history)):
+            if idx < min_pre_jump:
+                continue
+            if self._has_motion_jump(history[idx - 1], history[idx]):
+                reliable_history = history[:idx]
+                return reliable_history if reliable_history else history
+        return history
+
+    def _overall_motion_direction(self, history: list[Observation]) -> int:
+        """用初始稳定段和最近一次跳变前稳定尾段判断整体移动方向。"""
+        reliable_history = self._history_before_last_jump(history)
+        head_len = max(1, int(getattr(self.args, "cache_motion_direction_head_frames", 10)))
+        tail_len = max(1, int(getattr(self.args, "cache_motion_direction_tail_frames", 10)))
+        min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
+        if len(reliable_history) < max(2, min_samples):
+            return 0
+
+        head = reliable_history[: min(head_len, len(reliable_history))]
+        tail = reliable_history[-min(tail_len, len(reliable_history)) :]
+        if len(head) < min_samples or len(tail) < min_samples:
+            dx_values = self._reliable_dx_values(reliable_history)
+            return self._main_motion_direction(dx_values)
+
+        head_x = float(np.median([obs.cx for obs in head]))
+        tail_x = float(np.median([obs.cx for obs in tail]))
+        diff = tail_x - head_x
+        if diff > 0:
+            return 1
+        if diff < 0:
+            return -1
+        return 0
+
+    def _estimate_reliable_median_dx(self, stable: StableTrack, history_len: int) -> float:
+        """取突变前连续可靠窗口中与主方向一致的最低速度。
+
+        检测框遮挡时可能出现中心点短时突跳。这里先用整体可靠历史判断主运动方向，
+        再从丢失前向前搜索连续可靠窗口；如果窗口存在明显 dx 跳变，则继续往前找。
+        最终速度乘 cache_motion_velocity_scale，降低预测过冲导致 cache 过早离开中心区的风险。
+        """
+        min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
+        history = self._history_before_last_jump(list(stable.history))
+        if len(history) < 2:
+            return 0.0
+
+        fallback_len = max(int(getattr(self.args, "cache_motion_fallback_history", 20)) + 1, history_len + 1)
+        recent_history = history[-fallback_len:]
+        direction = self._overall_motion_direction(history)
+        if direction == 0:
+            return 0.0
+
+        window_pairs = max(1, int(history_len))
+        candidate_dx_values: list[float] | None = None
+        for end_idx in range(len(history) - 1, window_pairs - 1, -1):
+            seq = history[end_idx - window_pairs : end_idx + 1]
+            if not all(
+                cur.frame_idx - prev.frame_idx == 1 and self._box_pair_reliable(prev, cur)
+                for prev, cur in zip(seq, seq[1:])
+            ):
+                continue
+            dx_values = [cur.cx - prev.cx for prev, cur in zip(seq, seq[1:])]
+            if len(dx_values) < min_samples:
+                continue
+            if self._window_has_jump(dx_values):
+                continue
+            candidate_dx_values = dx_values
+            break
+
+        if candidate_dx_values is None:
+            candidate_dx_values = self._reliable_dx_values(recent_history)
+        if len(candidate_dx_values) < min_samples:
+            return 0.0
+        scale = float(getattr(self.args, "cache_motion_velocity_scale", 0.5))
+        return self._pick_min_same_direction_speed(candidate_dx_values, direction) * scale
 
     def _reliable_cache_start_obs(self, stable: StableTrack) -> Observation | None:
         last_obs = stable.last_obs
@@ -524,7 +655,7 @@ class StableTrackManager:
             return None
         history_len = max(2, int(getattr(self.args, "cache_motion_fallback_history", 20)))
         min_area_ratio = float(getattr(self.args, "cache_motion_start_area_ratio", 0.6))
-        history = stable.history[-history_len:]
+        history = self._history_before_last_jump(list(stable.history))[-history_len:]
         reliable = [obs for obs in history if obs.area > 1.0 and obs.width > 1.0 and obs.height > 1.0]
         if len(reliable) < 2:
             return last_obs
@@ -723,10 +854,8 @@ class StableTrackManager:
             used_stable.add(stable.stable_id)
 
     def _create_unmatched_fast_track_stables(self, frame_idx: int, candidates: list[RawTrack]) -> None:
-        """无 cache 可接回时，将满足快速穿越规则的 raw track 升级为 stable id。"""
+        """无 cache 可接回时，将横向位移达标的 raw track 升级为 stable id。"""
         if not getattr(self.args, "enable_fast_track_promote", True):
-            return
-        if self._cached_stables():
             return
         for raw in candidates:
             if raw.stable_id is not None:

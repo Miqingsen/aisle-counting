@@ -212,6 +212,7 @@ class CountingEngine:
         frame_is_crowded = self.yolo_detector.estimate_crowded(tracked)
         stable_result = self._update_stable_counting_state(tracked)
         display_result = self._select_display_result(stable_result)
+        visualization_snapshot = self._build_visualization_snapshot(display_result, tracked)
         t_track_end = time.perf_counter()
 
         draw_payload = None
@@ -224,10 +225,17 @@ class CountingEngine:
                 "filtered_result": display_result,
                 "forward_count": self.pos_count,
                 "backward_count": self.back_count,
+                "visualization_snapshot": visualization_snapshot,
             }
         else:
             t_draw_start = time.perf_counter()
-            canvas = self.render_frame(frame, display_result, self.pos_count, self.back_count)
+            canvas = self.render_frame(
+                frame,
+                display_result,
+                self.pos_count,
+                self.back_count,
+                visualization_snapshot=visualization_snapshot,
+            )
             draw_ms = (time.perf_counter() - t_draw_start) * 1000
 
         self.frame_count += 1
@@ -333,9 +341,120 @@ class CountingEngine:
             y = margin + 20 + i * line_gap
             cv2.putText(canvas, text, (x, y), font, font_scale, text_color, thickness)
 
-    def render_frame(self, frame: np.ndarray, filtered_result: list, forward_count: int, backward_count: int) -> np.ndarray:
+    @staticmethod
+    def _draw_label(canvas: np.ndarray, text: str, x: int, y: int, color: tuple[int, int, int]) -> None:
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 0.55
+        thickness = 1
+        (text_w, text_h), baseline = cv2.getTextSize(text, font, font_scale, thickness)
+        pad_x = 4
+        pad_y = 3
+        x1 = max(0, x)
+        y1 = max(text_h + pad_y * 2, y)
+        x2 = min(canvas.shape[1] - 1, x1 + text_w + pad_x * 2)
+        y2 = min(canvas.shape[0] - 1, y1 + text_h + baseline + pad_y * 2)
+        cv2.rectangle(canvas, (x1, y1), (x2, y2), color, -1)
+        cv2.putText(canvas, text, (x1 + pad_x, y1 + text_h + pad_y), font, font_scale, (255, 255, 255), thickness, cv2.LINE_AA)
+
+    def _build_visualization_snapshot(self, filtered_result: list, raw_tracked: list | None = None) -> dict[str, Any]:
+        """Freeze per-frame labels so deferred rendering cannot read newer tracker state."""
+        raw_to_stable: dict[int, int] = {}
+        raw_ages: dict[int, int] = {}
+        stable_to_raw: dict[int, int] = {}
+        stable_frames: dict[int, int] = {}
+        if self.stable_manager is not None:
+            for stable_id, stable in self.stable_manager.stable_tracks.items():
+                if stable.raw_id is not None:
+                    stable_id_int = int(stable_id)
+                    raw_id_int = int(stable.raw_id)
+                    raw_to_stable[raw_id_int] = stable_id_int
+                    stable_to_raw[stable_id_int] = raw_id_int
+                    stable_frames[stable_id_int] = len(stable.history)
+            for raw_id, raw in self.stable_manager.raw_tracks.items():
+                raw_ages[int(raw_id)] = int(raw.consecutive_seen)
+        return {
+            "frame_count": self.frame_count + 1,
+            "raw_to_stable": raw_to_stable,
+            "raw_ages": raw_ages,
+            "stable_to_raw": stable_to_raw,
+            "stable_frames": stable_frames,
+            "raw_tracked": list(raw_tracked if raw_tracked is not None else filtered_result),
+        }
+
+    def _draw_stable_points(
+        self,
+        canvas: np.ndarray,
+        filtered_result: list,
+        forward_count: int,
+        backward_count: int,
+        visualization_snapshot: dict[str, Any] | None = None,
+    ) -> None:
+        """绘制 tmp 风格的点位调试视图，不画检测框。"""
+        ref_x1, ref_y1 = self.ref_line_points["point_a"]
+        ref_x2, ref_y2 = self.ref_line_points["point_b"]
+        cv2.line(canvas, (ref_x1, ref_y1), (ref_x2, ref_y2), (0, 0, 255), 2)
+
+        center_left = float(getattr(self.stable_manager.args, "center_left", 280.0)) if self.stable_manager else 280.0
+        center_right = float(getattr(self.stable_manager.args, "center_right", 1000.0)) if self.stable_manager else 1000.0
+        raw_min_age = int(self.config.get("raw_visual_min_age", 10))
+        snapshot = visualization_snapshot or self._build_visualization_snapshot(filtered_result)
+        stable_to_raw = snapshot.get("stable_to_raw", {})
+        stable_frames = snapshot.get("stable_frames", {})
+        raw_to_stable = snapshot.get("raw_to_stable", {})
+        raw_ages = snapshot.get("raw_ages", {})
+        point_tracks = snapshot.get("raw_tracked", filtered_result)
+
+        for raw_id, trk_box, _, _ in point_tracks:
+            x1, y1, w, h = trk_box
+            cx = int(round(x1 + w / 2))
+            cy = int(round(y1 + h / 2))
+            in_center = center_left <= cx <= center_right
+            raw_id_int = int(raw_id)
+            stable_id = raw_to_stable.get(raw_id_int)
+            if stable_id is not None:
+                color = (0, 220, 255) if in_center else (0, 180, 220)
+                label = f"S{int(stable_id)} R{raw_id_int}"
+            else:
+                age = int(raw_ages.get(raw_id_int, 0))
+                if age < raw_min_age:
+                    continue
+                color = (255, 180, 0) if in_center else (150, 150, 150)
+                label = f"R{raw_id_int} a{age}"
+            cv2.circle(canvas, (cx, cy), 5, color, -1, cv2.LINE_AA)
+            cv2.circle(canvas, (cx, cy), 8, color, 1, cv2.LINE_AA)
+            self._draw_label(canvas, label, cx + 8, cy - 22, color)
+
+        text_color = tuple(int(v) for v in self.display_config.get("text_color", [0, 255, 0]))
+        font = cv2.FONT_HERSHEY_SIMPLEX
+        font_scale = 0.85
+        thickness = 2
+        for i, text in enumerate([
+            f"Frame: {int(snapshot.get('frame_count', self.frame_count))}",
+            f"Forward: {forward_count}",
+            f"Backward: {backward_count}",
+            f"Net: {forward_count - backward_count}",
+        ]):
+            cv2.putText(canvas, text, (20, 32 + i * 34), font, font_scale, text_color, thickness, cv2.LINE_AA)
+
+    def render_frame(
+        self,
+        frame: np.ndarray,
+        filtered_result: list,
+        forward_count: int,
+        backward_count: int,
+        visualization_snapshot: dict[str, Any] | None = None,
+    ) -> np.ndarray:
         canvas = frame.copy()
-        self._draw_detections(canvas, filtered_result, forward_count, backward_count)
+        if self.config.get("visualization_mode") == "stable_points":
+            self._draw_stable_points(
+                canvas,
+                filtered_result,
+                forward_count,
+                backward_count,
+                visualization_snapshot=visualization_snapshot,
+            )
+        else:
+            self._draw_detections(canvas, filtered_result, forward_count, backward_count)
         return canvas
 
     def _cleanup_tracking_states(self, filtered_result: list) -> None:
@@ -362,4 +481,3 @@ class CountingEngine:
 
     def close(self) -> None:
         self.initialized = False
-

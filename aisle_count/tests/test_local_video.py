@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import re
 import sys
@@ -12,8 +13,94 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from aisle_count.pipeline.history_video_pipeline import HistoryVideoPipelineConfig, iter_videos, run_history_video_sync
+from aisle_count.engine.counting_engine import CountingEngine
 
 EXPECTED_SUFFIX_RE = re.compile(r"_(?P<expected>-?\d+)$")
+TRACE_OUTPUT_DIR: Path | None = None
+TRACE_VIDEO_STEM: str | None = None
+_ORIGINAL_ENGINE_CLOSE = CountingEngine.close
+
+
+def _write_csv(path: Path, rows: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    keys: list[str] = []
+    for row in rows:
+        for key in row.keys():
+            if key not in keys:
+                keys.append(key)
+    with path.open("w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=keys)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _stable_tracks_rows(engine: CountingEngine) -> list[dict]:
+    manager = engine.stable_manager
+    if manager is None:
+        return []
+    rows: list[dict] = []
+    for stable_id, stable in sorted(manager.stable_tracks.items()):
+        history = sorted(list(stable.history), key=lambda obs: obs.frame_idx)
+        first = history[0] if history else None
+        last = history[-1] if history else stable.last_obs
+        raw_ids = sorted({obs.raw_id for obs in history})
+        rows.append({
+            "stable_id": stable_id,
+            "state": stable.state,
+            "raw_id": "" if stable.raw_id is None else stable.raw_id,
+            "raw_ids": "|".join(str(x) for x in raw_ids),
+            "first_frame": "" if first is None else first.frame_idx,
+            "last_frame": "" if last is None else last.frame_idx,
+            "frames": len(history),
+            "first_x": "" if first is None else round(first.cx, 2),
+            "first_y": "" if first is None else round(first.cy, 2),
+            "last_x": "" if last is None else round(last.cx, 2),
+            "last_y": "" if last is None else round(last.cy, 2),
+            "last_seen": stable.last_seen,
+            "cache_since": "" if stable.cache_since is None else stable.cache_since,
+            "counted": int(bool(stable.counted)),
+            "ghost_counted": int(bool(stable.ghost_counted)),
+            "directions": "|".join(sorted(stable.counted_directions)),
+            "last_side": "" if stable.last_side is None else stable.last_side,
+            "destroy_reason": stable.destroy_reason,
+        })
+    return rows
+
+
+def _history_rows(engine: CountingEngine) -> list[dict]:
+    manager = engine.stable_manager
+    if manager is None:
+        return []
+    rows: list[dict] = []
+    for stable_id, stable in sorted(manager.stable_tracks.items()):
+        for obs in sorted(list(stable.history), key=lambda x: x.frame_idx):
+            rows.append({
+                "stable_id": stable_id,
+                "raw_id": obs.raw_id,
+                "frame": obs.frame_idx,
+                "x": round(obs.cx, 2),
+                "y": round(obs.cy, 2),
+                "score": round(obs.score, 4),
+                "w": round(obs.width, 2),
+                "h": round(obs.height, 2),
+                "area": round(obs.area, 2),
+            })
+    return rows
+
+
+def _close_with_trace(self: CountingEngine) -> None:
+    if TRACE_OUTPUT_DIR is not None and TRACE_VIDEO_STEM and self.stable_manager is not None:
+        events = list(self.stable_manager.events)
+        tracks = _stable_tracks_rows(self)
+        history = _history_rows(self)
+        (TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_events.json").write_text(json.dumps(events, ensure_ascii=False, indent=2), encoding="utf-8")
+        (TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_tracks.json").write_text(json.dumps(tracks, ensure_ascii=False, indent=2), encoding="utf-8")
+        (TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_history.json").write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+        _write_csv(TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_events.csv", events)
+        _write_csv(TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_tracks.csv", tracks)
+        _write_csv(TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_history.csv", history)
+    _ORIGINAL_ENGINE_CLOSE(self)
+
 
 
 def parse_expected_count(video: Path) -> int | None:
@@ -92,18 +179,37 @@ def print_summary(rows: list[dict]) -> None:
         )
 
 
-def run_history_tests(videos: list[Path], output_dir: Path, cfg: HistoryVideoPipelineConfig) -> list[dict]:
+def build_engine_config(args: argparse.Namespace) -> dict:
+    return {
+        "visualization_mode": args.visualization_mode,
+        "raw_visual_min_age": max(0, int(args.raw_visual_min_age)),
+    }
+
+
+def run_history_tests(
+    videos: list[Path],
+    output_dir: Path,
+    cfg: HistoryVideoPipelineConfig,
+    engine_config: dict | None = None,
+    save_trace: bool = False,
+) -> list[dict]:
+    global TRACE_OUTPUT_DIR, TRACE_VIDEO_STEM
     output_dir.mkdir(parents=True, exist_ok=True)
     rows: list[dict] = []
     summaries: list[dict] = []
-    for idx, video in enumerate(videos, 1):
-        print("\n===== [{}/{}] {} =====".format(idx, len(videos), video), flush=True)
-        result = run_history_video_sync(video, output_dir, cfg=cfg)
-        stats = result.stats
-        expected = parse_expected_count(video)
-        diff = None if expected is None else stats.net_count - expected
-        profile = result.pipeline_profile or {}
-        row = {
+    if save_trace:
+        CountingEngine.close = _close_with_trace
+    try:
+        for idx, video in enumerate(videos, 1):
+            print("\n===== [{}/{}] {} =====".format(idx, len(videos), video), flush=True)
+            TRACE_OUTPUT_DIR = output_dir if save_trace else None
+            TRACE_VIDEO_STEM = video.stem if save_trace else None
+            result = run_history_video_sync(video, output_dir, cfg=cfg, engine_config=engine_config)
+            stats = result.stats
+            expected = parse_expected_count(video)
+            diff = None if expected is None else stats.net_count - expected
+            profile = result.pipeline_profile or {}
+            row = {
             "video": video.name,
             "video_path": str(video),
             "expected": expected,
@@ -121,10 +227,10 @@ def run_history_tests(videos: list[Path], output_dir: Path, cfg: HistoryVideoPip
             "dispatch_batch_avg": float(profile.get("dispatch_batch_avg", 0.0) or 0.0),
             "output_video": result.output_video,
             "summary_path": result.summary_path,
-        }
-        rows.append(row)
-        summaries.append({**asdict(result), "stats": asdict(stats), "expected_net": expected, "net_diff": diff})
-        print(
+            }
+            rows.append(row)
+            summaries.append({**asdict(result), "stats": asdict(stats), "expected_net": expected, "net_diff": diff})
+            print(
             "{}: forward={} backward={} net={} expected={} diff={} frames={} elapsed={:.2f}s pipeline_fps={:.2f} processed={} finalized={} dispatch_batch_avg={:.2f}".format(
                 video.name,
                 stats.forward_count,
@@ -140,7 +246,11 @@ def run_history_tests(videos: list[Path], output_dir: Path, cfg: HistoryVideoPip
                 row["dispatch_batch_avg"],
             ),
             flush=True,
-        )
+            )
+    finally:
+        TRACE_OUTPUT_DIR = None
+        TRACE_VIDEO_STEM = None
+        CountingEngine.close = _ORIGINAL_ENGINE_CLOSE
     index_path = output_dir / "summary_all.json"
     index_path.write_text(json.dumps(summaries, ensure_ascii=False, indent=2), encoding="utf-8")
     print_summary(rows)
@@ -167,6 +277,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--parallel-infer-engines", type=int, default=4)
     parser.add_argument("--parallel-dispatch-batch-size", type=int, default=8)
     parser.add_argument("--log-every", type=int, default=100)
+    parser.add_argument("--visualization-mode", default="original", choices=["original", "stable_points"], help="可视化模式，stable_points 接近旧 tmp 的点+ID 调试视图")
+    parser.add_argument("--raw-visual-min-age", type=int, default=10, help="未绑定 stable 的 raw id 至少存在多少帧后才显示")
+    parser.add_argument("--save-trace", action="store_true", help="保存 events/tracks/history 调试文件")
     return parser.parse_args()
 
 
@@ -179,7 +292,7 @@ def main() -> None:
     videos = iter_videos(source)
     if not videos:
         raise SystemExit("no videos found: {}".format(source))
-    rows = run_history_tests(videos, args.output_dir, build_config(args))
+    rows = run_history_tests(videos, args.output_dir, build_config(args), build_engine_config(args), save_trace=args.save_trace)
     failed = any(row.get("diff") not in (None, 0) for row in rows)
     raise SystemExit(1 if failed else 0)
 

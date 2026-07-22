@@ -1,5 +1,5 @@
 detector:
-  model_path_1280: "assets/weights/best_1280_720.onnx"
+  model_path_1280: "assets/weights/best.onnx"
   classes_path: "assets/config/classes.txt"
   conf_thr: 0.6
   det_low_thresh: 0.1
@@ -14,7 +14,7 @@ tracker:
   track_low_thresh: 0.1
   track_high_thresh: 0.45
   new_track_thresh: 0.6
-  track_buffer: 30
+  track_buffer: 25
   match_thresh: 0.8
   fuse_score: true
 
@@ -45,12 +45,12 @@ stable_tracker:
   stable_history_len: 300
   enable_fast_track_reconnect: true
   enable_fast_track_promote: true
-  fast_track_min_frames: 25
+  fast_track_min_frames: 10
   fast_track_min_displacement: 360
   fast_track_require_line_cross: true
   fast_track_require_reliable_boxes: true
   enable_fast_exit_reconnect: true
-  fast_exit_min_frames: 25
+  fast_exit_min_frames: 10
   fast_exit_min_displacement: 360
   dead_zone: 0.0
   count_once: false
@@ -66,10 +66,13 @@ stable_tracker:
   cache_motion_min_reliable_samples: 3
   cache_motion_fallback_history: 20
   cache_motion_start_area_ratio: 0.6
+  cache_motion_direction_head_frames: 10
+  cache_motion_direction_tail_frames: 10
+  cache_motion_jump_gap_frames: 5
   count_filter_box_jumps: true
   cache_motion_grace_frames: 30
   cache_motion_outside_frames: 3
-  enable_born_left_ghost: true
+  enable_born_left_ghost: false
   born_left_ghost_min_x: 280.0
   born_left_ghost_max_x: 640.0
   born_left_ghost_create_max_x: 640.0

@@ -89,6 +89,7 @@ def _render_record_item(engine: CountingEngine, item: Any, timers: StageTimer) -
             payload["filtered_result"],
             payload["forward_count"],
             payload["backward_count"],
+            visualization_snapshot=payload.get("visualization_snapshot"),
         )
     else:
         frame = item
@@ -942,4 +943,3 @@ def run_history_video_sync(
             progress_callback=progress_callback,
         )
     )
-

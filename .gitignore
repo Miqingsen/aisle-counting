@@ -1,5 +1,6 @@
 outputs/
 logs/
+tmp/
 __pycache__/
 *.pyc
 *.pyo
