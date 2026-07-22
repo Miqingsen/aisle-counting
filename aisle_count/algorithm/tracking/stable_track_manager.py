@@ -455,9 +455,18 @@ class StableTrackManager:
                 continue
             last_obs = stable.last_obs
             start_obs = self._reliable_cache_start_obs(stable)
-            exit_obs = start_obs if start_obs is not None else last_obs
             predicted_exit_x, predicted_exit_y = self._predicted_position_after_lost(stable, lost_frames)
-            if exit_obs is not None and (self.outside_exit_zone(exit_obs.cx) or self._predicted_lost_outside_center(predicted_exit_x)):
+            if last_obs is not None and self.outside_exit_zone(last_obs.cx):
+                stable.state = "lost_hold"
+                stable.cache_since = frame_idx
+                stable.cache_pred_x = None
+                stable.cache_pred_y = None
+                stable.cache_vx = 0.0
+                stable.cache_vy = 0.0
+                stable.cache_pred_outside_frames = 0
+                extra = {"pred_x": round(predicted_exit_x, 2)} if predicted_exit_x is not None else None
+                self._add_lifecycle_event(frame_idx, stable, stable.raw_id, "lost_hold_no_cache", extra=extra)
+            elif start_obs is not None and self._predicted_lost_outside_center(predicted_exit_x):
                 stable.state = "lost_hold"
                 stable.cache_since = frame_idx
                 stable.cache_pred_x = None
@@ -568,44 +577,40 @@ class StableTrackManager:
         return False
 
     def _history_before_last_jump(self, history: list[Observation]) -> list[Observation]:
-        """返回首个有效明显跳变前的历史，避免错接后的尾段污染方向和预测起点。"""
+        """返回最后一次明显突变前的历史，避免错接后的尾段污染方向和预测起点。"""
         if len(history) < 2:
             return history
         min_pre_jump = (
             max(1, int(getattr(self.args, "cache_motion_direction_head_frames", 10)))
             + max(1, int(getattr(self.args, "cache_motion_direction_tail_frames", 10)))
         )
+        last_jump_idx: int | None = None
         for idx in range(1, len(history)):
             if idx < min_pre_jump:
                 continue
             if self._has_motion_jump(history[idx - 1], history[idx]):
-                reliable_history = history[:idx]
-                return reliable_history if reliable_history else history
-        return history
+                last_jump_idx = idx
+        if last_jump_idx is None:
+            return history
+        reliable_history = history[:last_jump_idx]
+        return reliable_history if reliable_history else history
 
     def _overall_motion_direction(self, history: list[Observation]) -> int:
-        """用初始稳定段和最近一次跳变前稳定尾段判断整体移动方向。"""
+        """用起始帧和突变前最后一帧的位移判断整体移动方向。"""
         reliable_history = self._history_before_last_jump(history)
-        head_len = max(1, int(getattr(self.args, "cache_motion_direction_head_frames", 10)))
-        tail_len = max(1, int(getattr(self.args, "cache_motion_direction_tail_frames", 10)))
         min_samples = int(getattr(self.args, "cache_motion_min_reliable_samples", 3))
         if len(reliable_history) < max(2, min_samples):
             return 0
 
-        head = reliable_history[: min(head_len, len(reliable_history))]
-        tail = reliable_history[-min(tail_len, len(reliable_history)) :]
-        if len(head) < min_samples or len(tail) < min_samples:
-            dx_values = self._reliable_dx_values(reliable_history)
-            return self._main_motion_direction(dx_values)
-
-        head_x = float(np.median([obs.cx for obs in head]))
-        tail_x = float(np.median([obs.cx for obs in tail]))
-        diff = tail_x - head_x
+        start_obs = reliable_history[0]
+        end_obs = reliable_history[-1]
+        diff = end_obs.cx - start_obs.cx
         if diff > 0:
             return 1
         if diff < 0:
             return -1
-        return 0
+        dx_values = self._reliable_dx_values(reliable_history)
+        return self._main_motion_direction(dx_values)
 
     def _estimate_reliable_median_dx(self, stable: StableTrack, history_len: int) -> float:
         """取突变前连续可靠窗口中与主方向一致的最低速度。
@@ -650,20 +655,12 @@ class StableTrackManager:
         return self._pick_min_same_direction_speed(candidate_dx_values, direction) * scale
 
     def _reliable_cache_start_obs(self, stable: StableTrack) -> Observation | None:
-        last_obs = stable.last_obs
-        if last_obs is None:
+        history = self._history_before_last_jump(list(stable.history))
+        if not history:
             return None
-        history_len = max(2, int(getattr(self.args, "cache_motion_fallback_history", 20)))
-        min_area_ratio = float(getattr(self.args, "cache_motion_start_area_ratio", 0.6))
-        history = self._history_before_last_jump(list(stable.history))[-history_len:]
-        reliable = [obs for obs in history if obs.area > 1.0 and obs.width > 1.0 and obs.height > 1.0]
-        if len(reliable) < 2:
-            return last_obs
-        median_area = float(np.median([obs.area for obs in reliable]))
-        if median_area > 0 and last_obs.area < median_area * min_area_ratio:
-            for obs in reversed(reliable):
-                if obs.area >= median_area * min_area_ratio:
-                    return obs
+        last_obs = history[-1]
+        if last_obs.area <= 1.0 or last_obs.width <= 1.0 or last_obs.height <= 1.0:
+            return stable.last_obs
         return last_obs
 
     def _predicted_position_after_lost(self, stable: StableTrack, lost_frames: int) -> tuple[float | None, float | None]:

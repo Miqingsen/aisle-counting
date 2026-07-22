@@ -37,7 +37,7 @@ number-of-aisle-points/
 ## 当前算法约定
 
 ```text
-权重:        assets/weights/best_1280_720.onnx
+权重:        assets/weights/best.onnx
 业务画面:    1280x720
 模型输入:    1280x736
 预处理:      全屏 letterbox，不做中心裁剪
