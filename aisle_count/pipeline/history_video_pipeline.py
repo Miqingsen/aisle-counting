@@ -346,7 +346,21 @@ async def _pre_worker(
                 frame = letterbox_frame(frame, cfg.decode_width, cfg.decode_height)
                 resize_ms += (time.perf_counter() - rt0) * 1000.0
             frames.append(frame)
-        batch_tensor, metas, pre_profile_sum = engine.preprocess_batch(frames, use_1280=True)
+        if engine.yolo_detector is not None:
+            batch_tensor, metas, pre_profile_sum = engine.preprocess_batch(frames, use_1280=True)
+        else:
+            batch_tensor = None
+            metas = None
+            pre_profile_sum = {
+                "prepare_frame_ms": 0.0,
+                "crop_ms": 0.0,
+                "resize_ms": 0.0,
+                "cvt_ms": 0.0,
+                "transpose_ms": 0.0,
+                "norm_ms": 0.0,
+                "blob_ms": 0.0,
+                "pre_ms": 0.0,
+            }
         if resize_ms > 0:
             pre_profile_sum = dict(pre_profile_sum or {})
             pre_profile_sum["resize_ms"] = resize_ms
@@ -422,19 +436,21 @@ def _merge_pre_items(items: list[dict[str, Any]]) -> dict[str, Any]:
     records, frames, metas, tensors = [], [], [], []
     pre_profile_sum: dict[str, float] = {}
     use_1280 = items[0].get("use_1280", True)
+    has_preprocessed_tensor = items[0].get("batch_tensor") is not None
     for item in items:
         records.extend(item["records"])
         frames.extend(item["frames"])
-        metas.extend(item["metas"])
-        tensors.append(item["batch_tensor"])
+        if has_preprocessed_tensor:
+            metas.extend(item["metas"])
+            tensors.append(item["batch_tensor"])
         for key, value in (item.get("pre_profile_sum") or {}).items():
             if isinstance(value, (int, float)):
                 pre_profile_sum[key] = pre_profile_sum.get(key, 0.0) + float(value)
     return {
         "records": records,
         "frames": frames,
-        "batch_tensor": np.concatenate(tensors, axis=0),
-        "metas": metas,
+        "batch_tensor": np.concatenate(tensors, axis=0) if has_preprocessed_tensor else None,
+        "metas": metas if has_preprocessed_tensor else None,
         "pre_profile_sum": pre_profile_sum,
         "pre_ready_at": min(float(item["pre_ready_at"]) for item in items),
         "use_1280": use_1280,
@@ -461,8 +477,8 @@ def _split_preprocessed_item(item: dict[str, Any], max_batch_size: int) -> list[
             {
                 "records": records[start:end],
                 "frames": frames[start:end],
-                "batch_tensor": item["batch_tensor"][start:end],
-                "metas": item["metas"][start:end],
+                "batch_tensor": item["batch_tensor"][start:end] if item.get("batch_tensor") is not None else None,
+                "metas": item["metas"][start:end] if item.get("metas") is not None else None,
                 "pre_profile_sum": pre_profile_sum,
                 "pre_ready_at": item["pre_ready_at"],
                 "use_1280": item.get("use_1280", True),
@@ -575,15 +591,23 @@ async def _parallel_infer_worker(
                 break
             loop = asyncio.get_running_loop()
             t0 = time.perf_counter()
-            det_results, profile = await loop.run_in_executor(
-                infer_executor,
-                engine.run_detection_batch_preprocessed,
-                item["frames"],
-                item["batch_tensor"],
-                item["metas"],
-                item["pre_profile_sum"],
-                True,
-            )
+            if item.get("batch_tensor") is None:
+                det_results, profile = await loop.run_in_executor(
+                    infer_executor,
+                    engine.run_detection_batch,
+                    item["frames"],
+                    True,
+                )
+            else:
+                det_results, profile = await loop.run_in_executor(
+                    infer_executor,
+                    engine.run_detection_batch_preprocessed,
+                    item["frames"],
+                    item["batch_tensor"],
+                    item["metas"],
+                    item["pre_profile_sum"],
+                    True,
+                )
             infer_ms = (time.perf_counter() - t0) * 1000.0 / max(1, len(item["frames"]))
             timers.add("infer", infer_ms)
             counters["infer_completed"] = counters.get("infer_completed", 0) + len(item["frames"])
@@ -801,6 +825,7 @@ def _build_pipeline_profile(cfg: HistoryVideoPipelineConfig, counters: dict[str,
         "result_queue_size": int(cfg.result_queue_size),
         "writer_queue_size": int(cfg.writer_queue_size),
         "infer_executor_workers": int(cfg.infer_executor_workers),
+        "main_engine_skip_detector": bool(getattr(engine, "skip_detector_init", False)),
         "record_codec": counters.get("record_codec", ""),
         "record_frames": int(counters.get("record_frames", 0) or 0),
         "record_render_workers": int(counters.get("record_render_workers", 0) or 0),
@@ -829,7 +854,11 @@ async def run_history_video(
 
     from aisle_count.engine import CountingEngine
 
-    engine = CountingEngine(config={"fps": fps, **(engine_config or {})})
+    parallel_engines = max(1, int(cfg.parallel_infer_engines or 1))
+    main_engine_config = {"fps": fps, **(engine_config or {})}
+    if parallel_engines > 1:
+        main_engine_config["skip_detector_init"] = True
+    engine = CountingEngine(config=main_engine_config)
     engine.initialize()
     timers = StageTimer()
     counters: dict[str, Any] = {"abnormal_events": 0}
@@ -859,7 +888,6 @@ async def run_history_video(
         ],
         asyncio.create_task(_pre_order_worker(cfg, pre_q, ordered_q)),
     ]
-    parallel_engines = max(1, int(cfg.parallel_infer_engines or 1))
     if parallel_engines > 1:
         infer_input_qs = [asyncio.Queue(maxsize=max(1, cfg.pre_queue_size)) for _ in range(parallel_engines)]
         infer_result_q: asyncio.Queue = asyncio.Queue(maxsize=max(1, cfg.result_queue_size))

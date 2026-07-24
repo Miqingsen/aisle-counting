@@ -46,6 +46,7 @@ class CountingEngine:
         self.task_id = task_id
         self.initialized = False
         self.cfg: dict[str, Any] = {}
+        self.skip_detector_init = bool(self.config.get("skip_detector_init", False))
 
         self.yolo_detector: YoloOnnxLetterboxDetector | None = None
         self.tracker: UltralyticsByteTrackAdapter | None = None
@@ -91,14 +92,15 @@ class CountingEngine:
             conf_thr = float(detector_cfg.get("det_low_thresh", detector_cfg.get("conf_thr", 0.1)))
             fps = float(self.config.get("fps", self.config.get("source_fps", settings.video_record_fps)) or 25.0)
 
-            self.yolo_detector = YoloOnnxLetterboxDetector(
-                model_path_640=model_path_1280,
-                model_path_1280=model_path_1280,
-                conf_thr=conf_thr,
-                class_path=classes_path,
-                force_model_size=1280,
-                nms_iou_thresh=float(detector_cfg.get("nms_iou_thresh", 0.5)),
-            )
+            if not self.skip_detector_init:
+                self.yolo_detector = YoloOnnxLetterboxDetector(
+                    model_path_640=model_path_1280,
+                    model_path_1280=model_path_1280,
+                    conf_thr=conf_thr,
+                    class_path=classes_path,
+                    force_model_size=1280,
+                    nms_iou_thresh=float(detector_cfg.get("nms_iou_thresh", 0.5)),
+                )
             self.tracker = UltralyticsByteTrackAdapter(tracker_cfg, fps=fps)
             self.stable_manager = StableTrackManager(
                 build_stable_args(self.cfg.get("stable_tracker", {})),
@@ -128,22 +130,28 @@ class CountingEngine:
     def _ensure_initialized(self) -> None:
         if not self.initialized:
             raise DetectionError("counting engine is not initialized")
-        if self.yolo_detector is None or self.tracker is None or self.stable_manager is None:
+        if self.tracker is None or self.stable_manager is None:
             raise DetectionError("counting engine components are missing")
+
+    def _ensure_detector_initialized(self) -> None:
+        self._ensure_initialized()
+        if self.yolo_detector is None:
+            raise DetectionError("counting engine detector is not initialized")
 
     def _ensure_frame_state(self, frame: np.ndarray) -> None:
         if self.frame_count != 0:
             return
         h, w = frame.shape[:2]
         self.tracker.set_image_size((w, h))
-        self.yolo_detector.set_img_area((h, w))
+        if self.yolo_detector is not None:
+            self.yolo_detector.set_img_area((h, w))
 
     def preprocess_batch(self, frames: list[np.ndarray], use_1280: bool = True):
-        self._ensure_initialized()
+        self._ensure_detector_initialized()
         return self.yolo_detector.preprocess_batch(frames, use_1280=use_1280)
 
     def run_detection_batch(self, frames: list[np.ndarray], use_1280: bool = True):
-        self._ensure_initialized()
+        self._ensure_detector_initialized()
         if not frames:
             return [], {}
         self._ensure_frame_state(frames[0])
@@ -157,7 +165,7 @@ class CountingEngine:
         pre_profile_sum: dict[str, Any],
         use_1280: bool = True,
     ):
-        self._ensure_initialized()
+        self._ensure_detector_initialized()
         if not frames:
             return [], {}
         self._ensure_frame_state(frames[0])
@@ -169,7 +177,7 @@ class CountingEngine:
         )
 
     def process_frame(self, frame: np.ndarray, skip_draw: bool = False):
-        self._ensure_initialized()
+        self._ensure_detector_initialized()
         self._ensure_frame_state(frame)
         t0 = time.perf_counter()
         detection_result = self.yolo_detector.run_inference(frame, use_1280=True)
@@ -207,9 +215,9 @@ class CountingEngine:
         self.tracker.update_raw_detections(xywh_original_dets)
         tracked = self.tracker.update(detections, other_boxes_mask, self.frame_count + 1)
         self.occlusion_detected = bool(self.tracker.get_occlusion_det())
-        if update_model_selection:
+        if update_model_selection and self.yolo_detector is not None:
             self.yolo_detector.update_selected_sess(tracked)
-        frame_is_crowded = self.yolo_detector.estimate_crowded(tracked)
+        frame_is_crowded = self.yolo_detector.estimate_crowded(tracked) if self.yolo_detector is not None else self._estimate_crowded_from_tracked(tracked, frame)
         stable_result = self._update_stable_counting_state(tracked)
         display_result = self._select_display_result(stable_result)
         visualization_snapshot = self._build_visualization_snapshot(display_result, tracked)
@@ -281,6 +289,24 @@ class CountingEngine:
             detections.append(row)
             xywh_original_dets.append(row)
         return detections, xywh_original_dets
+
+    @staticmethod
+    def _estimate_crowded_from_tracked(tracked_list, frame: np.ndarray) -> bool:
+        n1, a1 = 5, 0.0025
+        n2, a2 = 5, 0.15
+        n3 = 6
+        n = len(tracked_list)
+        if n == 0:
+            return False
+        img_area = max(1.0, float(frame.shape[0] * frame.shape[1]))
+        total_area = sum(float(tlwh[2]) * float(tlwh[3]) for _, tlwh, _, _ in tracked_list)
+        avg_area_ratio = (total_area / n) / img_area
+        total_area_ratio = total_area / img_area
+        return (
+            (n >= n1 and avg_area_ratio <= a1)
+            or (n >= n2 and total_area_ratio >= a2)
+            or (n >= n3)
+        )
 
     def _update_counting_state(self, filtered_result: list) -> None:
         ref_x1, ref_y1 = self.ref_line_points["point_a"]
