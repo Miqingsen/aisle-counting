@@ -3,6 +3,7 @@ import time
 
 import cv2
 import numpy as np
+import onnx
 import onnxruntime as ort
 
 def generate_big_boxes_mask(boxes_xyxy: np.ndarray, image_shape: tuple[int, int], area_ratio: float = 0.08) -> np.ndarray:
@@ -38,6 +39,7 @@ class YoloOnnxLetterboxDetector:
         class_path: str = None,
         force_model_size: int = 0,
         nms_iou_thresh: float = 0.5,
+        load_sessions: bool = True,
     ):
         self.model_path_640 = model_path_640
         self.model_path_1280 = model_path_1280
@@ -48,6 +50,7 @@ class YoloOnnxLetterboxDetector:
         self.nms_iou_thresh = float(nms_iou_thresh)
         self.providers = providers or ["CUDAExecutionProvider", "CPUExecutionProvider"]
         self.force_model_size = int(force_model_size or 0)
+        self.load_sessions = bool(load_sessions)
         if self.force_model_size not in (0, 640, 1280):
             raise ValueError(f"Unsupported force_model_size: {self.force_model_size}")
 
@@ -64,7 +67,17 @@ class YoloOnnxLetterboxDetector:
         self.INPUT_SIZE_1280 = 1280
         self.INPUT_HW_1280 = (1280, 1280)
 
-        if self.force_model_size in (0, 640):
+        if not self.load_sessions:
+            model = onnx.load(model_path_1280)
+            shape = []
+            for dim in model.graph.input[0].type.tensor_type.shape.dim:
+                shape.append(int(dim.dim_value) if dim.dim_value else dim.dim_param or None)
+            self.shape_1280 = shape
+            h = shape[2] if len(shape) > 2 and isinstance(shape[2], int) else 1280
+            w = shape[3] if len(shape) > 3 and isinstance(shape[3], int) else h
+            self.INPUT_HW_1280 = (h, w)
+            self.INPUT_SIZE_1280 = w
+        elif self.force_model_size in (0, 640):
             self.sess_640 = ort.InferenceSession(model_path_640, providers=self.providers)
             self.input_name_640 = self.sess_640.get_inputs()[0].name
             self.output_name_640 = self.sess_640.get_outputs()[0].name
@@ -74,7 +87,7 @@ class YoloOnnxLetterboxDetector:
             self.INPUT_HW_640 = (h, w)
             self.INPUT_SIZE_640 = w
 
-        if self.force_model_size in (0, 1280):
+        if self.load_sessions and self.force_model_size in (0, 1280):
             self.sess_1280 = ort.InferenceSession(model_path_1280, providers=self.providers)
             self.input_name_1280 = self.sess_1280.get_inputs()[0].name
             self.output_name_1280 = self.sess_1280.get_outputs()[0].name
@@ -252,7 +265,7 @@ class YoloOnnxLetterboxDetector:
         return img, profile
 
     def preprocess(self, frame: np.ndarray, use_1280=None):
-        _, _, _, _, _, _use_1280 = self._get_session_bundle(use_1280)
+        _use_1280 = self.force_model_size == 1280 if self.force_model_size else (self.is_using_1280() if use_1280 is None else bool(use_1280))
         model_input_size = self._input_hw(_use_1280)
         input_h, input_w = model_input_size
         t_crop_start = time.perf_counter()
@@ -271,7 +284,7 @@ class YoloOnnxLetterboxDetector:
             "prepare_frame_ms": 0.0, "crop_ms": 0.0, "resize_ms": 0.0, "cvt_ms": 0.0,
             "transpose_ms": 0.0, "norm_ms": 0.0, "blob_ms": 0.0, "pre_ms": 0.0,
         }
-        _, _, _, _, _, _use_1280 = self._get_session_bundle(use_1280)
+        _use_1280 = self.force_model_size == 1280 if self.force_model_size else (self.is_using_1280() if use_1280 is None else bool(use_1280))
         model_input_size = self._input_hw(_use_1280)
         input_h, input_w = model_input_size
         if batch_size <= 0:
@@ -417,7 +430,7 @@ class YoloOnnxLetterboxDetector:
         return results[0]
 
     def reader_prepare_batch(self, frames, use_1280=None):
-        _, _, _, _, _, _use_1280 = self._get_session_bundle(use_1280)
+        _use_1280 = self.force_model_size == 1280 if self.force_model_size else (self.is_using_1280() if use_1280 is None else bool(use_1280))
         model_input_size = self._input_hw(_use_1280)
         prepared_frames = []
         metas = []
