@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import inspect
 from types import SimpleNamespace
 
 import numpy as np
@@ -94,7 +95,11 @@ class UltralyticsByteTrackAdapter:
             match_thresh=float(cfg.get("match_thresh", 0.8)),
             fuse_score=bool(cfg.get("fuse_score", True)),
         )
-        self.tracker = BYTETracker(args, frame_rate=int(round(fps)) if fps > 0 else 25)
+        tracker_params = inspect.signature(BYTETracker.__init__).parameters
+        if "frame_rate" in tracker_params:
+            self.tracker = BYTETracker(args, frame_rate=int(round(fps)) if fps > 0 else 25)
+        else:
+            self.tracker = BYTETracker(args)
         self.image_size = None
         self.latest_raw_detections = []
         self.occlusion_det_result = False

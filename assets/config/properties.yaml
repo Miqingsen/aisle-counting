@@ -36,7 +36,8 @@ stable_tracker:
   reconnect_end_frames: 40
   center_create_frames: 40
   center_create_frames_with_cache: 50
-  stable_lost_frames: 30
+  # 与 ByteTrack track_buffer 保持一致：raw 轨迹移出 buffer 时，SID 同步进入重连缓存。
+  stable_lost_frames: 25
   cache_ttl_frames: 250
   reconnect_short_age: 50
   reconnect_dist_short: 420

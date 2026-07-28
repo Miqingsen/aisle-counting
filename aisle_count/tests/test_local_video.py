@@ -88,17 +88,43 @@ def _history_rows(engine: CountingEngine) -> list[dict]:
     return rows
 
 
+def _raw_history_rows(engine: CountingEngine) -> list[dict]:
+    manager = engine.stable_manager
+    if manager is None:
+        return []
+    rows: list[dict] = []
+    for raw_id, raw in sorted(manager.raw_tracks.items()):
+        for obs in sorted(list(raw.history), key=lambda x: x.frame_idx):
+            rows.append({
+                "raw_id": raw_id,
+                "stable_id": "" if raw.stable_id is None else raw.stable_id,
+                "frame": obs.frame_idx,
+                "x": round(obs.cx, 2),
+                "y": round(obs.cy, 2),
+                "score": round(obs.score, 4),
+                "w": round(obs.width, 2),
+                "h": round(obs.height, 2),
+                "area": round(obs.area, 2),
+                "consecutive_seen": raw.consecutive_seen,
+                "born_in_center": int(bool(raw.born_in_center)),
+            })
+    return rows
+
+
 def _close_with_trace(self: CountingEngine) -> None:
     if TRACE_OUTPUT_DIR is not None and TRACE_VIDEO_STEM and self.stable_manager is not None:
         events = list(self.stable_manager.events)
         tracks = _stable_tracks_rows(self)
         history = _history_rows(self)
+        raw_history = _raw_history_rows(self)
         (TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_events.json").write_text(json.dumps(events, ensure_ascii=False, indent=2), encoding="utf-8")
         (TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_tracks.json").write_text(json.dumps(tracks, ensure_ascii=False, indent=2), encoding="utf-8")
         (TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_history.json").write_text(json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8")
+        (TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_raw_history.json").write_text(json.dumps(raw_history, ensure_ascii=False, indent=2), encoding="utf-8")
         _write_csv(TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_events.csv", events)
         _write_csv(TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_tracks.csv", tracks)
         _write_csv(TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_history.csv", history)
+        _write_csv(TRACE_OUTPUT_DIR / f"{TRACE_VIDEO_STEM}_raw_history.csv", raw_history)
     _ORIGINAL_ENGINE_CLOSE(self)
 
 
