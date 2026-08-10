@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from service.api.v1.router import api_router
+from service.auth import ApiTokenMiddleware
 from aisle_count.core.config import settings
 from aisle_count.core.exceptions import AisleCountError
 from aisle_count.core.logger import get_logger
@@ -71,6 +72,7 @@ app.add_middleware(
     allow_methods=settings.cors_methods,
     allow_headers=settings.cors_headers,
 )
+app.add_middleware(ApiTokenMiddleware)
 
 video_output_dir = settings.path(settings.video_output_dir)
 video_output_dir.mkdir(parents=True, exist_ok=True)

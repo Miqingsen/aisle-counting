@@ -1,0 +1,9 @@
+.env
+*.log
+*.pid
+nohup.out
+__pycache__/
+*.pyc
+logs/
+video-cache/
+video-url-map.json

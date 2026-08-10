@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     history_output_dir: str = Field(default="outputs/history_tasks", alias="HISTORY_OUTPUT_DIR")
     realtime_output_dir: str = Field(default="outputs/realtime_tasks", alias="REALTIME_OUTPUT_DIR")
     video_base_url: str = Field(default="", alias="VIDEO_BASE_URL")
+    api_token: str = Field(default="", alias="API_TOKEN")
 
     # Detection and counting
     detector_config_path: str = Field(default="assets/config/properties.yaml", alias="DETECTOR_CONFIG_PATH")

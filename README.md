@@ -71,8 +71,9 @@ stable tracker 位于 ByteTrack raw id 之上，用于处理遮挡、断轨、�
 ## 快速启动
 
 ```bash
-cd /mnt/sdc/deepseek_vllm/fengshuisheng/Project-Refactoring/number-of-aisle-points
-/mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python -m service.app
+cd /root/autodl-tmp/number-of-aisle-points-stable
+conda activate YOLO
+python -m service.app
 ```
 
 默认访问地址：
@@ -177,8 +178,9 @@ http://192.168.3.159:8000/videos/{filename}.mp4
 ### 编译检查
 
 ```bash
-cd /mnt/sdc/deepseek_vllm/fengshuisheng/Project-Refactoring/number-of-aisle-points
-/mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python -m compileall -q service aisle_count
+cd /root/autodl-tmp/number-of-aisle-points-stable
+conda activate YOLO
+python -m compileall -q service aisle_count
 ```
 
 ### 服务路由 smoke

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import copy
 import threading
 from typing import Any
+from uuid import uuid4
 
-from fastapi import APIRouter, BackgroundTasks, status
+from fastapi import APIRouter, BackgroundTasks, File, UploadFile, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, AliasChoices, ConfigDict
 
@@ -18,6 +20,9 @@ from service.tasks import get_concurrency_manager, get_queue_manager, task_store
 router = APIRouter()
 logger = get_logger("history_endpoint")
 
+UPLOAD_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".m4v", ".ts"}
+UPLOAD_CHUNK_SIZE = 1024 * 1024
+
 
 class HistoryVideoRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
@@ -25,13 +30,88 @@ class HistoryVideoRequest(BaseModel):
     task_id: str = Field(validation_alias=AliasChoices("task_id", "taskId"), serialization_alias="taskId", description="任务ID")
     video_url: str = Field(validation_alias=AliasChoices("video_url", "videoUrl"), serialization_alias="videoUrl", description="视频文件URL或本地路径")
     need_video: bool | None = Field(default=None, validation_alias=AliasChoices("need_video", "needVideo"), serialization_alias="needVideo", description="是否生成结果视频")
+    history_mv_name: str = Field(default="", validation_alias=AliasChoices("history_mv_name", "historyMvName"), serialization_alias="historyMvName", description="平台原始历史视频文件名")
     config: dict[str, Any] | None = Field(default=None, description="检测配置")
+
+
+@router.post("/upload")
+def upload_history_video(file: UploadFile = File(...)):
+    original_name = Path(file.filename or "video.mp4").name
+    suffix = Path(original_name).suffix.lower()
+    if suffix not in UPLOAD_EXTENSIONS:
+        return JSONResponse(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            content={"code": 400, "message": f"不支持的视频格式: {suffix or '无扩展名'}", "data": {}},
+        )
+
+    upload_dir = settings.path("outputs/uploads")
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    file_id = uuid4().hex
+    target = upload_dir / f"{file_id}{suffix}"
+    size = 0
+    try:
+        with target.open("xb") as output:
+            while chunk := file.file.read(UPLOAD_CHUNK_SIZE):
+                output.write(chunk)
+                size += len(chunk)
+        if size == 0:
+            target.unlink(missing_ok=True)
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"code": 400, "message": "上传文件为空", "data": {}},
+            )
+    except Exception:
+        target.unlink(missing_ok=True)
+        logger.exception("历史视频上传失败: filename=%s", original_name)
+        raise
+    finally:
+        file.file.close()
+
+    logger.info("历史视频上传完成: filename=%s, path=%s, size=%.2fMB", original_name, target, size / 1024 / 1024)
+    return {
+        "code": 200,
+        "message": "success",
+        "data": {
+            "fileId": file_id,
+            "filename": original_name,
+            "historyMvName": original_name,
+            "videoPath": str(target.resolve()),
+            "videoUrl": str(target.resolve()),
+            "size": size,
+        },
+    }
 
 
 @router.post("/process")
 async def process_history_video(request: HistoryVideoRequest, background_tasks: BackgroundTasks):
     task_id = str(request.task_id).strip()
-    logger.info("收到历史视频处理请求: task_id=%s, video_url=%s, need_video=%s", task_id, request.video_url, request.need_video)
+    history_mv_name = Path(str(request.history_mv_name or "").strip()).name
+    if not history_mv_name:
+        candidate_name = Path(str(request.video_url).split("?", 1)[0]).name
+        # UUID 保存名无法表达平台原文件名，避免把它误回传给平台删除。
+        candidate_stem = Path(candidate_name).stem
+        if candidate_name and not (len(candidate_stem) == 32 and all(ch in "0123456789abcdefABCDEF" for ch in candidate_stem)):
+            history_mv_name = candidate_name
+    request_config = copy.deepcopy(request.config or {})
+    requested_ref_line = request_config.get("ref_line")
+    # 历史点数暂时与实时点数保持一致：统一使用 1280x720 画布中央计数线，
+    # 不允许平台请求中的 ref_line 把线移动到画面外或左侧。
+    request_config["ref_line"] = {
+        "point_a": [640, 0],
+        "point_b": [640, 720],
+        "positive_cross_direction": 1,
+    }
+    logger.info(
+        "收到历史视频处理请求: task_id=%s, video_url=%s, need_video=%s, "
+        "history_mv_name=%s, requested_ref_line=%s, effective_ref_line=%s, config=%s",
+        task_id,
+        request.video_url,
+        request.need_video,
+        history_mv_name,
+        requested_ref_line,
+        request_config["ref_line"],
+        request.config or {},
+    )
     need_video = settings.history_need_video if request.need_video is None else bool(request.need_video)
     output_dir = settings.path(settings.history_output_dir) / task_id
     queue_mgr = get_queue_manager()
@@ -67,13 +147,19 @@ async def process_history_video(request: HistoryVideoRequest, background_tasks: 
                     got_slot = await queue_mgr.wait_for_history_slot(task_id, timeout=settings.history_queue_timeout)
                     if not got_slot:
                         task_store.update(task_id, status="failed", message="排队超时,任务已取消", error="queue timeout")
-                        await send_finish_callback(task_id, count_actual=0, video_url="", img_urls=[], status=0, error="queue timeout")
+                        await send_finish_callback(
+                            task_id, count_actual=0, video_url="", img_urls=[], status=0,
+                            error="queue timeout", history_mv_name=history_mv_name,
+                        )
                         return
 
                 registered = await concurrency_mgr.register_stream(f"history_{task_id}")
                 if not registered:
                     task_store.update(task_id, status="failed", message="服务繁忙,无法注册任务", error="register failed")
-                    await send_finish_callback(task_id, count_actual=0, video_url="", img_urls=[], status=0, error="register failed")
+                    await send_finish_callback(
+                        task_id, count_actual=0, video_url="", img_urls=[], status=0,
+                        error="register failed", history_mv_name=history_mv_name,
+                    )
                     return
 
                 task_store.update(task_id, status="processing", message="准备历史视频")
@@ -99,11 +185,12 @@ async def process_history_video(request: HistoryVideoRequest, background_tasks: 
                         output_dir=str(output_dir),
                         save_video=need_video,
                         log_every=100,
-                        engine_config=request.config or {},
+                        engine_config=request_config,
                     ),
                     progress_callback=on_progress,
                 )
                 result = {
+                    "historyMvName": history_mv_name,
                     "summary_path": summary.summary_path,
                     "total_frames": summary.total_frames,
                     "total_net": summary.total_net,
@@ -133,11 +220,25 @@ async def process_history_video(request: HistoryVideoRequest, background_tasks: 
                 first_video_url = ""
                 if result["videos"]:
                     first_video_url = result["videos"][0].get("output_video_url", "")
-                await send_finish_callback(task_id, count_actual=summary.total_net, video_url=first_video_url, img_urls=summary.img_urls or [])
+                await send_finish_callback(
+                    task_id,
+                    count_actual=summary.total_net,
+                    video_url=first_video_url,
+                    img_urls=summary.img_urls or [],
+                    history_mv_name=history_mv_name,
+                )
             except Exception as exc:
                 logger.error("历史任务失败: task_id=%s, error=%s", task_id, exc, exc_info=True)
                 task_store.update(task_id, status="failed", message=f"任务失败: {exc}", error=str(exc))
-                await send_finish_callback(task_id, count_actual=0, video_url="", img_urls=[], status=0, error=str(exc))
+                await send_finish_callback(
+                    task_id,
+                    count_actual=0,
+                    video_url="",
+                    img_urls=[],
+                    status=0,
+                    error=str(exc),
+                    history_mv_name=history_mv_name,
+                )
             finally:
                 if registered:
                     await concurrency_mgr.unregister_stream(f"history_{task_id}")

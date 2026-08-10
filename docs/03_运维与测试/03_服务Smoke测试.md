@@ -5,7 +5,7 @@
 服务启动后执行：
 
 ```bash
-cd /mnt/sdc/deepseek_vllm/fengshuisheng/Project-Refactoring/number-of-aisle-points
+cd /root/autodl-tmp/number-of-aisle-points-stable
 /mnt/sdc/deepseek_vllm/fengshuisheng/envs/YOLO/bin/python service/tests/test_routes_smoke.py   --base-url http://127.0.0.1:8000
 ```
 

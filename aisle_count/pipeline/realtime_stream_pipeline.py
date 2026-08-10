@@ -102,12 +102,10 @@ class RtspFfmpegFrameReader:
             "-hide_banner",
             "-loglevel",
             "error",
-            "-rtsp_transport",
-            self.rtsp_transport,
-            "-i",
-            self.stream_url,
-            "-an",
         ]
+        if self.stream_url.lower().startswith("rtsp://"):
+            cmd.extend(["-rtsp_transport", self.rtsp_transport])
+        cmd.extend(["-i", self.stream_url, "-an"])
         if self.vf:
             cmd.extend(["-vf", self.vf])
         cmd.extend(["-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"])
@@ -198,9 +196,16 @@ def iter_rtsp_frames(reader: RtspFfmpegFrameReader, timeout_s: float, start_time
     end_ts = parse_schedule_time(end_time)
     now = time.time()
     if start_ts is not None and start_ts > now:
-        wait_s = start_ts - now
-        logger.info("[RTSPRealtime] wait %.1fs until start", wait_s)
-        time.sleep(wait_s)
+        prewarm_s = 20.0
+        wait_s = max(0.0, start_ts - now - prewarm_s)
+        if wait_s > 0:
+            logger.info("[RTSPRealtime] wait %.1fs until prewarm", wait_s)
+            time.sleep(wait_s)
+        logger.info("[RTSPRealtime] prewarm until start, discard buffered frames for %.1fs", max(0.0, start_ts - time.time()))
+        # 提前建立输入连接并持续消费上游帧，预热期间不进入算法、录像和计数。
+        # 这样正式开始时读取的是接近实时的最新帧，而不是追赶 SRS 缓存。
+        while time.time() < start_ts:
+            reader.read(timeout_s=min(max(0.05, timeout_s), max(0.05, start_ts - time.time())))
     if end_ts is not None and end_ts <= time.time():
         logger.warning("[RTSPRealtime] endTime already passed, skip stream")
         return

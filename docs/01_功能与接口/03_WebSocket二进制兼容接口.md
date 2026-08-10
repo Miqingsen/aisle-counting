@@ -10,6 +10,12 @@ WebSocket 二进制帧接口用于兼容旧平台推帧接入方式。当前推�
 WS /api/v1/video/ws/video/{stream_id}
 ```
 
+WebSocket 需要 API Token，可通过握手请求头或查询参数传递：
+
+```text
+WS /api/v1/video/ws/video/{stream_id}?apiKey=<API_TOKEN>
+```
+
 连接成功：
 
 ```json

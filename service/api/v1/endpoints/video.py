@@ -6,6 +6,7 @@ import re
 import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import cv2
 from fastapi import APIRouter, BackgroundTasks, WebSocket, WebSocketDisconnect, status
@@ -35,14 +36,28 @@ def _safe_stream_name(value: str) -> str:
     return safe.strip("._-") or "replay"
 
 
+def _redact_stream_url(value: str) -> str:
+    try:
+        parsed = urlsplit(value)
+        if parsed.username is None:
+            return value
+        host = parsed.hostname or ""
+        if parsed.port is not None:
+            host = f"{host}:{parsed.port}"
+        return urlunsplit((parsed.scheme, f"***:***@{host}", parsed.path, parsed.query, parsed.fragment))
+    except (TypeError, ValueError):
+        return "<invalid-stream-url>"
+
+
 class RealtimeVideoRequest(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     task_id: str = Field(validation_alias=AliasChoices("task_id", "taskId"), serialization_alias="taskId", description="任务ID")
-    stream_ip: str = Field(validation_alias=AliasChoices("stream_ip", "streamIp"), serialization_alias="streamIp", description="摄像头或公网映射IP")
-    stream_port: str = Field(validation_alias=AliasChoices("stream_port", "streamPort"), serialization_alias="streamPort", description="RTSP端口")
-    username: str = Field(description="RTSP账号")
-    password: str = Field(description="RTSP密码")
+    stream_url: str | None = Field(default=None, validation_alias=AliasChoices("stream_url", "streamUrl"), serialization_alias="streamUrl", description="完整输入流地址，优先于RTSP连接字段")
+    stream_ip: str = Field(default="", validation_alias=AliasChoices("stream_ip", "streamIp"), serialization_alias="streamIp", description="摄像头或公网映射IP")
+    stream_port: str = Field(default="", validation_alias=AliasChoices("stream_port", "streamPort"), serialization_alias="streamPort", description="RTSP端口")
+    username: str = Field(default="", description="RTSP账号")
+    password: str = Field(default="", description="RTSP密码")
     start_time: str = Field(validation_alias=AliasChoices("start_time", "startTime"), serialization_alias="startTime", description="开始时间")
     end_time: str = Field(validation_alias=AliasChoices("end_time", "endTime"), serialization_alias="endTime", description="结束时间")
     need_video: bool | None = Field(default=None, validation_alias=AliasChoices("need_video", "needVideo"), serialization_alias="needVideo", description="是否生成结果视频")
@@ -50,6 +65,8 @@ class RealtimeVideoRequest(BaseModel):
 
 
 def _validate_realtime_request(request: RealtimeVideoRequest) -> list[str]:
+    if str(request.stream_url or "").strip():
+        return []
     return [
         name
         for name, value in {
@@ -223,7 +240,18 @@ async def process_realtime_video(request: RealtimeVideoRequest, background_tasks
     stream_id = _safe_stream_name(task_id)
     config = dict(request.config or {})
     need_video = settings.realtime_need_record if request.need_video is None else bool(request.need_video)
-    stream_url = build_rtsp_stream_url(request.stream_ip, request.stream_port, request.username, request.password)
+    stream_url = str(request.stream_url or "").strip() or build_rtsp_stream_url(
+        request.stream_ip,
+        request.stream_port,
+        request.username,
+        request.password,
+    )
+    logger.info(
+        "收到实时视频处理请求: task_id=%s, source_type=%s, stream_url=%s",
+        task_id,
+        "explicit" if request.stream_url else "rtsp_fields",
+        _redact_stream_url(stream_url),
+    )
     stream_output = str(config.get("ffmpeg_record_stream_output", settings.realtime_record_stream_output) or "")
     if stream_output == settings.realtime_record_stream_output and stream_output:
         base = stream_output.rsplit("/", 1)[0]

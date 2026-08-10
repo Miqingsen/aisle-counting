@@ -4,13 +4,16 @@
 
 `POST /api/v1/video/realtime/process`
 
-该接口用于平台提交实时点数任务。服务端根据摄像头参数主动拼接 RTSP 地址，并在指定时间段内拉流点数。
+该接口用于平台提交实时点数任务。可以传完整 `streamUrl`，也可以由服务端根据摄像头参数拼接 RTSP 地址。
+
+业务接口需携带 `X-API-Key: <API_TOKEN>`。
 
 ## 2. 请求字段
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `taskId` / `task_id` | string | 是 | 平台任务 ID |
+| `streamUrl` / `stream_url` | string | 否 | 完整输入流地址；传入后优先使用，支持公司中继的 HTTP-FLV |
 | `streamIp` / `stream_ip` | string | 是 | 摄像头 IP 或公网映射地址 |
 | `streamPort` / `stream_port` | string | 是 | RTSP 端口 |
 | `username` | string | 是 | RTSP 用户名 |
@@ -25,6 +28,7 @@
 ```json
 {
   "taskId": "336",
+  "streamUrl": "http://127.0.0.1:8018/live/task_336.flv",
   "streamIp": "192.168.1.10",
   "streamPort": "554",
   "username": "admin",
@@ -37,6 +41,8 @@
   }
 }
 ```
+
+使用 `streamUrl` 时，`streamIp`、`streamPort`、`username`、`password` 可不传。
 
 ## 3. 返回示例
 
@@ -58,6 +64,14 @@
 ## 4. RTSP 和推流
 
 默认 RTSP URL 由 `build_rtsp_stream_url` 拼接。默认结果推流配置：
+
+推荐生产链路是公司服务器就近拉 RTSP、转为 HTTP-FLV，再通过 SSH 反向隧道提供给 AutoDL：
+
+```text
+公司 SRS -> http://127.0.0.1:8018/live/task_{taskId}.flv -> AutoDL
+```
+
+若 `startTime` 在未来，AutoDL 会提前约 20 秒连接并消费中继帧进行预热；预热帧不计数、不录像，正式时间才开始推理。
 
 ```text
 REALTIME_RECORD_STREAM_OUTPUT=rtmp://192.168.3.159/live/replay

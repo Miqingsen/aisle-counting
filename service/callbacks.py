@@ -22,6 +22,7 @@ async def send_finish_callback(
     img_urls: list[str] | None = None,
     status: int | None = None,
     error: str = "",
+    history_mv_name: str = "",
 ) -> None:
     platform_task_id = normalize_platform_task_id(task_id)
     if platform_task_id is None:
@@ -29,12 +30,17 @@ async def send_finish_callback(
         return
 
     callback_url = settings.callback_url_online if settings.callback_env == "online" else settings.callback_url_beta
+    if not str(callback_url or "").strip():
+        logger.info("未配置完成回调地址，跳过主动回调: task_id=%s", task_id)
+        return
     payload: dict[str, Any] = {
         "taskId": platform_task_id,
         "countActual": int(count_actual),
         "videoUrl": video_url or "",
         "imgUrls": img_urls or [],
     }
+    if history_mv_name:
+        payload["historyMvName"] = str(history_mv_name)
     if status is not None:
         payload["status"] = int(status)
     if error:
@@ -69,6 +75,9 @@ async def send_view_url_callback(task_id: str, view_url: str) -> None:
         return
 
     callback_url = settings.view_url_callback_url_online if settings.callback_env == "online" else settings.view_url_callback_url_beta
+    if not str(callback_url or "").strip():
+        logger.info("未配置预览地址回调地址，跳过主动回调: task_id=%s", task_id)
+        return
     payload = {"taskId": platform_task_id, "viewUrl": view_url or ""}
     logger.info("发送预览地址回调: URL=%s, data=%s", callback_url, payload)
     try:

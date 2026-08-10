@@ -101,6 +101,9 @@ def _history_cfg(job: HistoryCountingJob) -> Any:
         result_queue_size=max(1, int(settings.history_result_queue_size)),
         writer_queue_size=max(1, int(settings.history_writer_queue_size)),
         record_render_workers=max(1, int(settings.history_record_render_workers)),
+        # 结果视频统一在 writer 入口根据 draw_payload 渲染，确保真正写入
+        # ffmpeg 的帧包含检测可视化和计数线。
+        record_draw_in_writer=True,
         save_video=job.save_video,
         max_frames=max(0, int(job.max_frames or 0)),
         log_every=max(0, int(job.log_every)),

@@ -32,6 +32,23 @@ class ColoredFormatter(logging.Formatter):
         return super().format(record)
 
 
+class EnsureDirRotatingFileHandler(RotatingFileHandler):
+    """Rotating handler that recreates its directory if runtime cleanup removed it."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
+            if self.stream is None:
+                self.stream = self._open()
+            super().emit(record)
+        except FileNotFoundError:
+            # A concurrent cleanup/rotation may remove the directory between
+            # mkdir and open; recreate it and retry once.
+            Path(self.baseFilename).parent.mkdir(parents=True, exist_ok=True)
+            self.stream = self._open()
+            super().emit(record)
+
+
 def setup_logger(
     name: str,
     log_file: Optional[str] = None,
@@ -75,7 +92,7 @@ def setup_logger(
         log_path = settings.get_absolute_path(settings.log_dir) / log_file
         log_path.parent.mkdir(parents=True, exist_ok=True)
         
-        file_handler = RotatingFileHandler(
+        file_handler = EnsureDirRotatingFileHandler(
             log_path,
             maxBytes=settings.log_file_max_bytes,
             backupCount=settings.log_file_backup_count,

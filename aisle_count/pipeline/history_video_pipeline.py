@@ -806,6 +806,7 @@ def _build_pipeline_profile(cfg: HistoryVideoPipelineConfig, counters: dict[str,
         "record_frames": int(counters.get("record_frames", 0) or 0),
         "record_render_workers": int(counters.get("record_render_workers", 0) or 0),
         "record_render_pending": int(counters.get("record_render_pending", 0) or 0),
+        "record_draw_in_writer": bool(cfg.record_draw_in_writer),
     }
 
 
@@ -824,6 +825,14 @@ async def run_history_video(
     fps = float(cap.get(cv2.CAP_PROP_FPS) or settings.video_record_fps or 25.0)
     cap.release()
     cfg.fps = fps
+
+    logger.info(
+        "[HistoryPipeline] visualization mode=%s save_video=%s output=%sx%s",
+        "writer_deferred" if cfg.record_draw_in_writer else "algorithm_direct",
+        cfg.save_video,
+        cfg.output_width,
+        cfg.output_height,
+    )
 
     output_video = output_dir / f"{video_path.stem}_count.mp4"
     summary_path = output_dir / f"{video_path.stem}_summary.json"
