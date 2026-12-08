@@ -49,10 +49,8 @@ class ApiTokenMiddleware:
             return
         configured = str(settings.api_token or "").strip()
         if not configured:
-            if scope["type"] == "http":
-                await self._reject_http(send, 503, "API_TOKEN未配置")
-            else:
-                await send({"type": "websocket.close", "code": 1011, "reason": "API_TOKEN未配置"})
+            # 空 Token 表示显式关闭鉴权，适用于仅绑定可信内网/本机的开发部署。
+            await self.app(scope, receive, send)
             return
         provided = self._provided_token(scope)
         expected = configured

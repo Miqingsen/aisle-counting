@@ -1,0 +1,1003 @@
+[
+  {
+    "group": "two",
+    "id": "02010006903000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/two/02010006903000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010006903000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010006903000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "19850.756044",
+          "duration": "2133.991000"
+        }
+      ],
+      "format": {
+        "start_time": "19850.756044",
+        "duration": "2133.991000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2136.840000",
+          "nb_frames": "53421"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2136.840000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 515.669530980289,
+      "final_fps": 103.59541681364527,
+      "processed": 53421,
+      "finalized": 53421,
+      "decoded": 53421,
+      "infer_completed": 53421,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 53391,
+      "dispatch_frames": 53421,
+      "dispatch_batch_avg": 1.0005618924537842,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 53421,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 53421,
+    "fps": 25.0
+  },
+  {
+    "group": "two",
+    "id": "02010007248000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/two/02010007248000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007248000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007248000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "9177.926044",
+          "duration": "2134.590000"
+        }
+      ],
+      "format": {
+        "start_time": "9177.926044",
+        "duration": "2134.590000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2137.440000",
+          "nb_frames": "53436"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2137.440000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 518.0325596258044,
+      "final_fps": 103.15181740429395,
+      "processed": 53436,
+      "finalized": 53436,
+      "decoded": 53436,
+      "infer_completed": 53436,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 53407,
+      "dispatch_frames": 53436,
+      "dispatch_batch_avg": 1.0005429999812758,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 53436,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 53436,
+    "fps": 25.0
+  },
+  {
+    "group": "two",
+    "id": "02010007300000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/two/02010007300000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007300000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007300000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "hevc",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "5238.879533",
+          "duration": "2839.489000"
+        }
+      ],
+      "format": {
+        "start_time": "5238.879533",
+        "duration": "2839.489000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2843.280000",
+          "nb_frames": "71082"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2843.280000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 1522.4616649858654,
+      "final_fps": 46.68886030746786,
+      "processed": 71082,
+      "finalized": 71082,
+      "decoded": 71082,
+      "infer_completed": 71082,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 71082,
+      "dispatch_frames": 71082,
+      "dispatch_batch_avg": 1.0,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 71082,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 71082,
+    "fps": 25.0
+  },
+  {
+    "group": "two",
+    "id": "02010007309000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/two/02010007309000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007309000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007309000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "hevc",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "8078.328533",
+          "duration": "2840.248000"
+        }
+      ],
+      "format": {
+        "start_time": "8078.328533",
+        "duration": "2840.248000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2844.040000",
+          "nb_frames": "71101"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2844.040000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 1523.852148488164,
+      "final_fps": 46.65872609133395,
+      "processed": 71101,
+      "finalized": 71101,
+      "decoded": 71101,
+      "infer_completed": 71101,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 71100,
+      "dispatch_frames": 71101,
+      "dispatch_batch_avg": 1.000014064697609,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 71101,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 71101,
+    "fps": 25.0
+  },
+  {
+    "group": "two",
+    "id": "02010007313000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/two/02010007313000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007313000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007313000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "7043.575044",
+          "duration": "2134.391000"
+        }
+      ],
+      "format": {
+        "start_time": "7043.575044",
+        "duration": "2134.391000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2137.240000",
+          "nb_frames": "53431"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2137.240000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 463.3504035025835,
+      "final_fps": 115.31445661016261,
+      "processed": 53431,
+      "finalized": 53431,
+      "decoded": 53431,
+      "infer_completed": 53431,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 53405,
+      "dispatch_frames": 53431,
+      "dispatch_batch_avg": 1.000486845800955,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 53431,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 53431,
+    "fps": 25.0
+  },
+  {
+    "group": "two",
+    "id": "02010007329000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/two/02010007329000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007329000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007329000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "11312.476044",
+          "duration": "2134.670000"
+        }
+      ],
+      "format": {
+        "start_time": "11312.476044",
+        "duration": "2134.670000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2137.520000",
+          "nb_frames": "53438"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2137.520000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 468.22587363421917,
+      "final_fps": 114.12867807844827,
+      "processed": 53438,
+      "finalized": 53438,
+      "decoded": 53438,
+      "infer_completed": 53438,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 53413,
+      "dispatch_frames": 53438,
+      "dispatch_batch_avg": 1.0004680508490442,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 53438,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 53438,
+    "fps": 25.0
+  },
+  {
+    "group": "two",
+    "id": "02010007349000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/two/02010007349000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007349000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/two/02010007349000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "hevc",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "10918.536533",
+          "duration": "2839.290000"
+        }
+      ],
+      "format": {
+        "start_time": "10918.536533",
+        "duration": "2839.290000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2843.080000",
+          "nb_frames": "71077"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2843.080000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 1518.7186533659697,
+      "final_fps": 46.80063673575779,
+      "processed": 71077,
+      "finalized": 71077,
+      "decoded": 71077,
+      "infer_completed": 71077,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 71077,
+      "dispatch_frames": 71077,
+      "dispatch_batch_avg": 1.0,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 71077,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 71077,
+    "fps": 25.0
+  },
+  {
+    "group": "four",
+    "id": "02010007362000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/four/02010007362000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007362000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007362000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "hevc",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "13757.786533",
+          "duration": "2839.808000"
+        }
+      ],
+      "format": {
+        "start_time": "13757.786533",
+        "duration": "2839.808000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2843.600000",
+          "nb_frames": "71090"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2843.600000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 1505.8860498666763,
+      "final_fps": 47.2080872296373,
+      "processed": 71090,
+      "finalized": 71090,
+      "decoded": 71090,
+      "infer_completed": 71090,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 71066,
+      "dispatch_frames": 71090,
+      "dispatch_batch_avg": 1.0003377142374694,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 71090,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 71090,
+    "fps": 25.0
+  },
+  {
+    "group": "four",
+    "id": "02010007368000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/four/02010007368000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007368000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007368000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "15581.776044",
+          "duration": "2134.430000"
+        }
+      ],
+      "format": {
+        "start_time": "15581.776044",
+        "duration": "2134.430000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2137.280000",
+          "nb_frames": "53432"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2137.280000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 470.915324639529,
+      "final_fps": 113.46413506695824,
+      "processed": 53432,
+      "finalized": 53432,
+      "decoded": 53432,
+      "infer_completed": 53432,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 53403,
+      "dispatch_frames": 53432,
+      "dispatch_batch_avg": 1.0005430406531468,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 53432,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 53432,
+    "fps": 25.0
+  },
+  {
+    "group": "four",
+    "id": "02010007372000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/four/02010007372000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007372000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007372000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "13447.106044",
+          "duration": "2134.710000"
+        }
+      ],
+      "format": {
+        "start_time": "13447.106044",
+        "duration": "2134.710000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2137.560000",
+          "nb_frames": "53439"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2137.560000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 496.44057604670525,
+      "final_fps": 107.64430342408684,
+      "processed": 53439,
+      "finalized": 53439,
+      "decoded": 53439,
+      "infer_completed": 53439,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 53414,
+      "dispatch_frames": 53439,
+      "dispatch_batch_avg": 1.0004680420863443,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 53439,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 53439,
+    "fps": 25.0
+  },
+  {
+    "group": "four",
+    "id": "02010007416000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/four/02010007416000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007416000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007416000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "17716.166044",
+          "duration": "2134.630000"
+        }
+      ],
+      "format": {
+        "start_time": "17716.166044",
+        "duration": "2134.630000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2137.480000",
+          "nb_frames": "53437"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2137.480000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 448.5061607286334,
+      "final_fps": 119.14440576064196,
+      "processed": 53437,
+      "finalized": 53437,
+      "decoded": 53437,
+      "infer_completed": 53437,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 53412,
+      "dispatch_frames": 53437,
+      "dispatch_batch_avg": 1.0004680596120723,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 53437,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 53437,
+    "fps": 25.0
+  },
+  {
+    "group": "four",
+    "id": "02010007431000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/four/02010007431000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007431000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007431000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "hevc",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "19436.923533",
+          "duration": "2839.969000"
+        }
+      ],
+      "format": {
+        "start_time": "19436.923533",
+        "duration": "2839.969000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2843.760000",
+          "nb_frames": "71094"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2843.760000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 1633.755758188665,
+      "final_fps": 43.51568442447082,
+      "processed": 71094,
+      "finalized": 71094,
+      "decoded": 71094,
+      "infer_completed": 71094,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 71094,
+      "dispatch_frames": 71094,
+      "dispatch_batch_avg": 1.0,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 71094,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 71094,
+    "fps": 25.0
+  },
+  {
+    "group": "four",
+    "id": "02010007432000000",
+    "source": "/root/autodl-tmp/number-of-aisle-points/v/four/02010007432000000.mp4",
+    "output": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007432000000_count.mp4",
+    "summary": "/root/autodl-tmp/number-of-aisle-points/outputs/four/02010007432000000_summary.json",
+    "source_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "hevc",
+          "codec_type": "video",
+          "width": 2560,
+          "height": 1440,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/90000",
+          "start_time": "16597.554533",
+          "duration": "2839.409000"
+        }
+      ],
+      "format": {
+        "start_time": "16597.554533",
+        "duration": "2839.409000"
+      }
+    },
+    "output_metadata": {
+      "programs": [],
+      "streams": [
+        {
+          "index": 0,
+          "codec_name": "h264",
+          "codec_type": "video",
+          "width": 1280,
+          "height": 720,
+          "r_frame_rate": "25/1",
+          "avg_frame_rate": "25/1",
+          "time_base": "1/12800",
+          "start_time": "0.000000",
+          "duration": "2843.200000",
+          "nb_frames": "71080"
+        }
+      ],
+      "format": {
+        "start_time": "0.000000",
+        "duration": "2843.200000"
+      }
+    },
+    "pipeline": {
+      "elapsed_s": 1621.9281021691859,
+      "final_fps": 43.82438401858675,
+      "processed": 71080,
+      "finalized": 71080,
+      "decoded": 71080,
+      "infer_completed": 71080,
+      "infer_batch_size": 8,
+      "parallel_infer_engines": 4,
+      "parallel_dispatch_batch_size": 8,
+      "dispatch_batches": 71078,
+      "dispatch_frames": 71080,
+      "dispatch_batch_avg": 1.0000281381018037,
+      "decode_queue_size": 8,
+      "pre_queue_size": 8,
+      "result_queue_size": 16,
+      "writer_queue_size": 32,
+      "infer_executor_workers": 4,
+      "main_engine_skip_detector": true,
+      "record_codec": "libx264",
+      "record_frames": 71080,
+      "record_render_workers": 2,
+      "record_render_pending": 1,
+      "record_draw_in_writer": true
+    },
+    "summary_frames": 71080,
+    "fps": 25.0
+  }
+]

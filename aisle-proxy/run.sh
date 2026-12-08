@@ -8,6 +8,7 @@ mkdir -p "$LOG_DIR"
 cd "$BASE_DIR"
 
 export AUTODL_API_KEY="${AUTODL_API_KEY:-}"
+export POLL_TIMEOUT_SECONDS="${POLL_TIMEOUT_SECONDS:-28800}"
 export TEST_PUBLIC_VIDEO_BASE_URL="http://192.168.3.159:8000/videos"
 export PROD_PUBLIC_VIDEO_BASE_URL="https://digital.farmmanager.cn/videos"
 

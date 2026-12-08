@@ -104,7 +104,7 @@ def counting_stats_payload(stats: "CountingStats", task_id: str = "", progress: 
 def history_callback_payload(task_id: str, count_actual: int, video_url: str = "", img_urls: list[str] | None = None, status: int | None = None, error: str = "") -> dict[str, Any]:
     payload: dict[str, Any] = {
         "taskId": task_id,
-        "countActual": int(count_actual),
+        "countActual": abs(int(count_actual)),
         "videoUrl": video_url,
         "imgUrls": img_urls or [],
     }

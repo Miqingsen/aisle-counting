@@ -1,0 +1,375 @@
+{
+  "group": "four",
+  "id": "02010007372000000",
+  "kind": "source",
+  "returncode": 0,
+  "decoded_frames": 53439,
+  "elapsed_s": 276.62,
+  "adjacent_identical_reduced_frames": 0,
+  "max_identical_run_frames": 1,
+  "identical_runs_at_least_5frames": [],
+  "freeze_events": [
+    {
+      "type": "freeze_start",
+      "value": 1.997
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2.197
+    },
+    {
+      "type": "freeze_start",
+      "value": 6.99
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 7.19
+    },
+    {
+      "type": "freeze_start",
+      "value": 7.989
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 8.189
+    },
+    {
+      "type": "freeze_start",
+      "value": 14.221
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.279
+    },
+    {
+      "type": "freeze_end",
+      "value": 14.5
+    },
+    {
+      "type": "freeze_start",
+      "value": 14.5
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 14.7
+    },
+    {
+      "type": "freeze_start",
+      "value": 14.7
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 14.9
+    },
+    {
+      "type": "freeze_start",
+      "value": 14.9
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 15.1
+    },
+    {
+      "type": "freeze_start",
+      "value": 94.434
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 94.673
+    },
+    {
+      "type": "freeze_start",
+      "value": 95.432
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 95.632
+    },
+    {
+      "type": "freeze_start",
+      "value": 134.26
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 134.46
+    },
+    {
+      "type": "freeze_start",
+      "value": 175.166
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 175.406
+    },
+    {
+      "type": "freeze_start",
+      "value": 214.993
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 215.232
+    },
+    {
+      "type": "freeze_start",
+      "value": 235.006
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 235.246
+    },
+    {
+      "type": "freeze_start",
+      "value": 255.139
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 255.339
+    },
+    {
+      "type": "freeze_start",
+      "value": 374.899
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 375.139
+    },
+    {
+      "type": "freeze_start",
+      "value": 395.072
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 395.272
+    },
+    {
+      "type": "freeze_start",
+      "value": 396.071
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 396.271
+    },
+    {
+      "type": "freeze_start",
+      "value": 434.819
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 435.059
+    },
+    {
+      "type": "freeze_start",
+      "value": 495.338
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 495.538
+    },
+    {
+      "type": "freeze_start",
+      "value": 543.554
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 543.754
+    },
+    {
+      "type": "freeze_start",
+      "value": 715.564
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 715.764
+    },
+    {
+      "type": "freeze_start",
+      "value": 716.563
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 716.763
+    },
+    {
+      "type": "freeze_start",
+      "value": 815.87
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 816.07
+    },
+    {
+      "type": "freeze_start",
+      "value": 977.694
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 977.894
+    },
+    {
+      "type": "freeze_start",
+      "value": 1218.53
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 1218.77
+    },
+    {
+      "type": "freeze_start",
+      "value": 1220.53
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1220.73
+    },
+    {
+      "type": "freeze_start",
+      "value": 1238.71
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1238.91
+    },
+    {
+      "type": "freeze_start",
+      "value": 1760.05
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1760.25
+    },
+    {
+      "type": "freeze_start",
+      "value": 2081.42
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2081.62
+    },
+    {
+      "type": "freeze_start",
+      "value": 2082.42
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2082.62
+    }
+  ],
+  "decode_error_lines": [],
+  "filter": "scale 320x180 grayscale; crop y=18..161; freezedetect noise=.001 duration=.2s; exact hashes are reduced images, not full pixels"
+}

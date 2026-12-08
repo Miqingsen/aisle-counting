@@ -82,6 +82,8 @@ class Settings(BaseSettings):
     realtime_record_codec: str = Field(default="libx264", alias="REALTIME_RECORD_CODEC")
     realtime_record_preset: str = Field(default="veryfast", alias="REALTIME_RECORD_PRESET")
     realtime_record_crf: int = Field(default=23, alias="REALTIME_RECORD_CRF")
+    realtime_record_only_on_detection: bool = Field(default=False, alias="REALTIME_RECORD_ONLY_ON_DETECTION")
+    realtime_record_detection_grace_frames: int = Field(default=75, alias="REALTIME_RECORD_DETECTION_GRACE_FRAMES")
     realtime_perf_log_every_n: int = Field(default=300, alias="REALTIME_PERF_LOG_EVERY_N")
 
     # Admission control and memory guard

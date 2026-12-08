@@ -20,8 +20,36 @@ from service.tasks import get_concurrency_manager, get_queue_manager, task_store
 router = APIRouter()
 logger = get_logger("history_endpoint")
 
-UPLOAD_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".m4v", ".ts"}
+
+def _safe_url(value: str) -> str:
+    text = str(value or "")
+    if "@" in text and "://" in text:
+        prefix, rest = text.split("://", 1)
+        if "@" in rest:
+            credentials, host_path = rest.rsplit("@", 1)
+            if ":" in credentials:
+                credentials = credentials.split(":", 1)[0] + ":***"
+            return f"{prefix}://{credentials}@{host_path}"
+    return text
+
+UPLOAD_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".m4v", ".ts", ".ps"}
 UPLOAD_CHUNK_SIZE = 1024 * 1024
+CHUNK_UPLOAD_SIZE = 10 * 1024 * 1024  # 10MB per chunk for chunked upload
+
+
+class ChunkUploadRequest(BaseModel):
+    """分片上传请求"""
+    file_id: str = Field(description="文件唯一标识")
+    chunk_index: int = Field(description="分片索引，从0开始")
+    total_chunks: int = Field(description="总分片数")
+    filename: str = Field(description="原始文件名")
+
+
+class ChunkMergeRequest(BaseModel):
+    """分片合并请求"""
+    file_id: str = Field(description="文件唯一标识")
+    total_chunks: int = Field(description="总分片数")
+    filename: str = Field(description="原始文件名")
 
 
 class HistoryVideoRequest(BaseModel):
@@ -34,8 +62,149 @@ class HistoryVideoRequest(BaseModel):
     config: dict[str, Any] | None = Field(default=None, description="检测配置")
 
 
+@router.post("/upload/chunk")
+async def upload_chunk(
+    file: UploadFile = File(...),
+    file_id: str = File(...),
+    chunk_index: str = File(...),
+    total_chunks: str = File(...),
+    filename: str = File(...),
+):
+    """上传单个分片"""
+    try:
+        # 转换参数类型
+        chunk_idx = int(chunk_index)
+        total = int(total_chunks)
+
+        # 验证文件格式
+        suffix = Path(filename).suffix.lower()
+        if suffix not in UPLOAD_EXTENSIONS:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"code": 400, "message": f"不支持的视频格式: {suffix}", "data": {}},
+            )
+
+        # 创建分片目录
+        chunks_dir = settings.path("outputs/uploads/chunks") / file_id
+        chunks_dir.mkdir(parents=True, exist_ok=True)
+
+        # 保存分片
+        chunk_path = chunks_dir / f"chunk_{chunk_idx}"
+        size = 0
+        with chunk_path.open("wb") as output:
+            while data := await file.read(UPLOAD_CHUNK_SIZE):
+                output.write(data)
+                size += len(data)
+
+        logger.info(
+            "分片上传成功: file_id=%s, chunk=%d/%d, filename=%s, size=%.2fMB",
+            file_id, chunk_idx + 1, total, filename, size / 1024 / 1024
+        )
+
+        return {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "file_id": file_id,
+                "chunk_index": chunk_idx,
+                "total_chunks": total,
+                "chunk_size": size,
+            },
+        }
+    except Exception as exc:
+        logger.exception("分片上传失败: file_id=%s, chunk=%s", file_id, chunk_index)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"code": 500, "message": f"分片上传失败: {exc}", "data": {}},
+        )
+
+
+@router.post("/upload/merge")
+async def merge_chunks(request: ChunkMergeRequest):
+    """合并所有分片"""
+    try:
+        file_id = request.file_id
+        total_chunks = request.total_chunks
+        filename = request.filename
+
+        # 验证文件格式
+        suffix = Path(filename).suffix.lower()
+        if suffix not in UPLOAD_EXTENSIONS:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={"code": 400, "message": f"不支持的视频格式: {suffix}", "data": {}},
+            )
+
+        chunks_dir = settings.path("outputs/uploads/chunks") / file_id
+        if not chunks_dir.exists():
+            return JSONResponse(
+                status_code=status.HTTP_404_NOT_FOUND,
+                content={"code": 404, "message": "分片目录不存在", "data": {}},
+            )
+
+        # 检查所有分片是否都已上传
+        missing_chunks = []
+        for i in range(total_chunks):
+            chunk_path = chunks_dir / f"chunk_{i}"
+            if not chunk_path.exists():
+                missing_chunks.append(i)
+
+        if missing_chunks:
+            return JSONResponse(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                content={
+                    "code": 400,
+                    "message": f"缺少分片: {missing_chunks}",
+                    "data": {"missing_chunks": missing_chunks},
+                },
+            )
+
+        # 合并分片
+        upload_dir = settings.path("outputs/uploads")
+        upload_dir.mkdir(parents=True, exist_ok=True)
+        target = upload_dir / f"{file_id}{suffix}"
+
+        total_size = 0
+        with target.open("wb") as output:
+            for i in range(total_chunks):
+                chunk_path = chunks_dir / f"chunk_{i}"
+                with chunk_path.open("rb") as chunk_file:
+                    data = chunk_file.read()
+                    output.write(data)
+                    total_size += len(data)
+
+        # 删除分片目录
+        import shutil
+        shutil.rmtree(chunks_dir, ignore_errors=True)
+
+        logger.info(
+            "分片合并完成: file_id=%s, filename=%s, chunks=%d, total_size=%.2fMB, path=%s",
+            file_id, filename, total_chunks, total_size / 1024 / 1024, target
+        )
+
+        return {
+            "code": 200,
+            "message": "success",
+            "data": {
+                "fileId": file_id,
+                "filename": filename,
+                "historyMvName": filename,
+                "videoPath": str(target.resolve()),
+                "videoUrl": str(target.resolve()),
+                "size": total_size,
+            },
+        }
+    except Exception as exc:
+        logger.exception("分片合并失败: file_id=%s", request.file_id)
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={"code": 500, "message": f"分片合并失败: {exc}", "data": {}},
+        )
+
+
 @router.post("/upload")
 def upload_history_video(file: UploadFile = File(...)):
+    """原有的单次上传接口，保留向后兼容"""
     original_name = Path(file.filename or "video.mp4").name
     suffix = Path(original_name).suffix.lower()
     if suffix not in UPLOAD_EXTENSIONS:
@@ -105,7 +274,7 @@ async def process_history_video(request: HistoryVideoRequest, background_tasks: 
         "收到历史视频处理请求: task_id=%s, video_url=%s, need_video=%s, "
         "history_mv_name=%s, requested_ref_line=%s, effective_ref_line=%s, config=%s",
         task_id,
-        request.video_url,
+        _safe_url(request.video_url),
         request.need_video,
         history_mv_name,
         requested_ref_line,

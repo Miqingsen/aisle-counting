@@ -69,6 +69,8 @@ def _stream_cfg(job: RealtimeCountingJob) -> Any:
         log_every=max(0, int(job.log_every)),
         start_time=job.start_time,
         end_time=job.end_time,
+        record_only_on_detection=bool(settings.realtime_record_only_on_detection),
+        record_detection_grace_frames=max(0, int(settings.realtime_record_detection_grace_frames)),
     )
 
 

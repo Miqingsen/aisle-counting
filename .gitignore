@@ -26,3 +26,10 @@ __pycache__/
 *.pth
 *.engine
 *.onnx
+
+# Local backups, editor settings, and runtime files
+backups/
+.vscode/
+nohup.out
+*.pid
+*.bak-*

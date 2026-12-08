@@ -1,0 +1,14 @@
+{
+  "group": "four",
+  "id": "02010007431000000",
+  "kind": "source",
+  "returncode": 0,
+  "decoded_frames": 71094,
+  "elapsed_s": 922.29,
+  "adjacent_identical_reduced_frames": 0,
+  "max_identical_run_frames": 1,
+  "identical_runs_at_least_5frames": [],
+  "freeze_events": [],
+  "decode_error_lines": [],
+  "filter": "scale 320x180 grayscale; crop y=18..161; freezedetect noise=.001 duration=.2s; exact hashes are reduced images, not full pixels"
+}

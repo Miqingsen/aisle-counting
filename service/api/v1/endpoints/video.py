@@ -5,6 +5,7 @@ import json
 import re
 import threading
 import time
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
@@ -39,12 +40,13 @@ def _safe_stream_name(value: str) -> str:
 def _redact_stream_url(value: str) -> str:
     try:
         parsed = urlsplit(value)
-        if parsed.username is None:
-            return value
         host = parsed.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
         if parsed.port is not None:
             host = f"{host}:{parsed.port}"
-        return urlunsplit((parsed.scheme, f"***:***@{host}", parsed.path, parsed.query, parsed.fragment))
+        netloc = f"***:***@{host}" if parsed.username is not None else host
+        return urlunsplit((parsed.scheme, netloc, parsed.path, "REDACTED" if parsed.query else "", ""))
     except (TypeError, ValueError):
         return "<invalid-stream-url>"
 
@@ -290,11 +292,21 @@ async def process_realtime_video(request: RealtimeVideoRequest, background_tasks
 
         async def run_async() -> None:
             memory_monitor = get_memory_monitor()
+            run_started = time.monotonic()
+            last_frame_at = None
+            last_frame_clock = None
+            processed_frames = 0
             try:
+                logger.info("realtime task started: task_id=%s stream_id=%s source=%s output_dir=%s save_video=%s estimated_total_frames=%s",
+                            task_id, stream_id, _redact_stream_url(stream_url), output_dir, need_video, estimated_total_frames)
                 task_store.update(task_id, status="processing", message="开始处理实时流")
                 await send_view_url_callback(task_id, play_url)
 
                 def on_frame(frame_result, _frame):
+                    nonlocal processed_frames, last_frame_at, last_frame_clock
+                    processed_frames = frame_result.frame_idx
+                    last_frame_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                    last_frame_clock = time.monotonic()
                     if frame_result.frame_idx == 1 or frame_result.frame_idx % 25 == 0:
                         task_store.update(
                             task_id,
@@ -351,7 +363,19 @@ async def process_realtime_video(request: RealtimeVideoRequest, background_tasks
                     img_urls=[],
                 )
             except Exception as exc:
-                logger.error("实时任务失败: task_id=%s, stream_id=%s, error=%s", task_id, stream_id, exc, exc_info=True)
+                # The writer has closed before run() raises; size is evidence of
+                # an existing artifact, not proof that the MP4 decodes fully.
+                artifacts = []
+                try:
+                    for path in sorted(output_dir.glob("*.mp4")):
+                        artifacts.append({"path": str(path), "bytes": path.stat().st_size})
+                except OSError:
+                    logger.warning("realtime failure artifact inspection failed: task_id=%s output_dir=%s", task_id, output_dir, exc_info=True)
+                logger.error("实时任务失败: task_id=%s stream_id=%s error_type=%s elapsed_s=%.3f processed_frames=%s estimated_total_frames=%s last_frame_at=%s last_frame_age_s=%s source=%s local_videos=%s error=%s",
+                             task_id, stream_id, type(exc).__name__, time.monotonic() - run_started, processed_frames,
+                             estimated_total_frames, last_frame_at,
+                             round(time.monotonic() - last_frame_clock, 3) if last_frame_clock is not None else None,
+                             _redact_stream_url(stream_url), artifacts, exc, exc_info=True)
                 task_store.update(task_id, status="failed", message=f"实时任务失败: {exc}", error=str(exc))
                 await send_finish_callback(task_id, count_actual=0, video_url="", img_urls=[], status=0, error=str(exc))
             finally:

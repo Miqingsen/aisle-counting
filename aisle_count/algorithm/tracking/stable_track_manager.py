@@ -74,6 +74,20 @@ def build_stable_args(cfg: dict[str, Any] | None = None) -> SimpleNamespace:
         fast_track_min_displacement=float(_get(cfg, "fast_track_min_displacement", 360.0)),
         fast_track_require_line_cross=bool(_get(cfg, "fast_track_require_line_cross", True)),
         fast_track_require_reliable_boxes=bool(_get(cfg, "fast_track_require_reliable_boxes", True)),
+        fast_track_max_missing_frames=int(_get(cfg, "fast_track_max_missing_frames", 25)),
+        fast_track_reappear_frames=int(_get(cfg, "fast_track_reappear_frames", 2)),
+        enable_sparse_track_promote=bool(_get(cfg, "enable_sparse_track_promote", True)),
+        sparse_track_max_missing_frames=int(_get(cfg, "sparse_track_max_missing_frames", 5)),
+        sparse_track_min_coverage=float(_get(cfg, "sparse_track_min_coverage", 0.5)),
+        enable_turn_reconnect=bool(_get(cfg, "enable_turn_reconnect", True)),
+        turn_reconnect_max_missing_frames=int(_get(cfg, "turn_reconnect_max_missing_frames", 25)),
+        turn_reconnect_min_observations=int(_get(cfg, "turn_reconnect_min_observations", 5)),
+        turn_reconnect_max_start_distance=float(_get(cfg, "turn_reconnect_max_start_distance", 250.0)),
+        enable_raw_fragment_reconnect=bool(_get(cfg, "enable_raw_fragment_reconnect", True)),
+        raw_fragment_min_observations=int(_get(cfg, "raw_fragment_min_observations", 5)),
+        raw_fragment_confirm_frames=int(_get(cfg, "raw_fragment_confirm_frames", 4)),
+        raw_fragment_max_missing_frames=int(_get(cfg, "raw_fragment_max_missing_frames", 25)),
+        raw_fragment_max_prediction_error=float(_get(cfg, "raw_fragment_max_prediction_error", 80.0)),
         enable_fast_exit_reconnect=bool(_get(cfg, "enable_fast_exit_reconnect", True)),
         fast_exit_min_frames=int(_get(cfg, "fast_exit_min_frames", 10)),
         fast_exit_min_displacement=float(_get(cfg, "fast_exit_min_displacement", 360.0)),
@@ -290,11 +304,219 @@ class StableTrackManager:
 
         self._mark_lost_stables(frame_idx, seen_raw_ids)
         self._reconnect_candidates(frame_idx, center_candidates, seen_raw_ids)
+        self._reconnect_turns(frame_idx, seen_raw_ids)
+        self._reconnect_raw_fragments(frame_idx, seen_raw_ids)
         self._create_unmatched_fast_track_stables(frame_idx, center_candidates)
         self._create_unmatched_center_stables(frame_idx, center_candidates)
         self._update_cache_motion_expire(frame_idx)
         self._expire_cache(frame_idx)
         self.event_flash = max(0, self.event_flash - 1)
+
+    def _fragment_velocity(self, history: list[Observation]) -> float | None:
+        """Require consistent motion and box dimensions within a short fragment."""
+        if len(history) < 2:
+            return None
+        velocities = []
+        for prev, cur in zip(history, history[1:]):
+            elapsed = cur.frame_idx - prev.frame_idx
+            if not 1 <= elapsed <= self.args.sparse_track_max_missing_frames + 1:
+                return None
+            if not self._fragment_boxes_compatible(prev, cur):
+                return None
+            if abs(cur.cy - prev.cy) > self.args.cache_motion_max_abs_dy:
+                return None
+            speed = (cur.cx - prev.cx) / elapsed
+            if abs(speed) < self.args.cache_motion_min_speed:
+                return None
+            if velocities and (speed * velocities[-1] <= 0
+                               or not 0.4 <= abs(speed / velocities[-1]) <= 2.5):
+                return None
+            velocities.append(speed)
+        span = history[-1].frame_idx - history[0].frame_idx + 1
+        if len(history) / span < self.args.sparse_track_min_coverage:
+            return None
+        return float(np.median(velocities[-5:]))
+
+    def _fragment_boxes_compatible(self, prev: Observation, cur: Observation) -> bool:
+        # Across missing frames, gradual width AND height changes can produce
+        # an area ratio outside the adjacent-frame counting filter's range.
+        if min(prev.width, prev.height, cur.width, cur.height) <= 1.0:
+            return False
+        low, high = self.args.cache_motion_size_ratio_min, self.args.cache_motion_size_ratio_max
+        return (low <= cur.width / prev.width <= high
+                and low <= cur.height / prev.height <= high)
+
+    def _reconnect_raw_fragments(self, frame_idx: int, seen_raw_ids: set[int]) -> None:
+        """Join unpromoted fragments only for a uniquely supported line crossing.
+
+        The normal reconnect path requires an existing stable ID. A fast pig
+        can lose its raw ID before promotion and reappear across the line.
+        Preserve both observed fragments; never infer a count from position
+        alone, or share evidence between ambiguous/concurrent raw tracks.
+        """
+        if not self.args.enable_raw_fragment_reconnect or not self.args.enable_fast_track_promote:
+            return
+        confirm = max(2, self.args.raw_fragment_confirm_frames)
+        max_missing = max(0, self.args.raw_fragment_max_missing_frames)
+        sources = [raw for raw in self.raw_tracks.values()
+                   if raw.stable_id is None and raw.raw_id not in seen_raw_ids
+                   and 1 <= frame_idx - raw.last_seen <= max_missing + confirm
+                   and len(raw.history) >= max(2, self.args.raw_fragment_min_observations)]
+        pairs: list[tuple[RawTrack, RawTrack]] = []
+        for raw_id in sorted(seen_raw_ids):
+            raw = self.raw_tracks[raw_id]
+            if (raw.stable_id is not None or not raw.born_in_center
+                    or raw.consecutive_seen < confirm or len(raw.history) < confirm):
+                continue
+            # Confirm near birth, before a turn or a long trajectory can make
+            # an unrelated old fragment look compatible retrospectively.
+            if frame_idx - raw.first_seen > confirm + self.args.sparse_track_max_missing_frames:
+                continue
+            tail = list(raw.history)
+            new_speed = self._fragment_velocity(tail)
+            if new_speed is None:
+                continue
+            first = tail[0]
+            new_side = side_of_line(first.cx, self.args.line_x, self.args.dead_zone)
+            if new_side == 0 or any(side_of_line(o.cx, self.args.line_x, self.args.dead_zone) != new_side for o in tail):
+                continue
+            for previous in sources:
+                head = list(previous.history)
+                last = head[-1]
+                elapsed = first.frame_idx - last.frame_idx
+                if not 1 <= elapsed <= max_missing + 1:
+                    continue
+                if len(head) + len(tail) < self.args.fast_track_min_frames:
+                    continue
+                # All earlier observations must be on the origin side. This
+                # path fills one missing crossing, not a previous turn.
+                if any(side_of_line(o.cx, self.args.line_x, self.args.dead_zone) != -new_side for o in head):
+                    continue
+                old_speed = self._fragment_velocity(head)
+                if old_speed is None or old_speed * new_speed <= 0 or new_speed * new_side <= 0:
+                    continue
+                gap_speed = (first.cx - last.cx) / elapsed
+                if not (0.5 <= gap_speed / old_speed <= 2.0
+                        and 0.5 <= new_speed / old_speed <= 2.0):
+                    continue
+                if abs(tail[-1].cx - head[0].cx) < self.args.fast_track_min_displacement:
+                    continue
+                if not self._fragment_boxes_compatible(last, first):
+                    continue
+                tolerance = min(self.args.raw_fragment_max_prediction_error,
+                                max(last.width, first.width) / 2.0)
+                if abs(first.cx - (last.cx + old_speed * elapsed)) > tolerance:
+                    continue
+                if abs(first.cy - last.cy) > min(self.args.cache_motion_max_abs_dy,
+                                                (last.height + first.height) / 4.0):
+                    continue
+                pairs.append((previous, raw))
+        for previous, raw in pairs:
+            # Reject competition on either end rather than picking the
+            # nearest of two plausible pigs in a crowded passage.
+            if sum(p.raw_id == previous.raw_id for p, _ in pairs) != 1:
+                continue
+            if sum(r.raw_id == raw.raw_id for _, r in pairs) != 1:
+                continue
+            if previous.stable_id is not None or raw.stable_id is not None:
+                continue
+            head, tail = list(previous.history), list(raw.history)
+            stable = self._create_stable(raw, frame_idx, "promote_raw_fragment")
+            previous.stable_id = stable.stable_id
+            self._append_history(stable, head)
+            # Record provenance before replaying history can append crossings.
+            self.events[-1].update({"source_raw_id": previous.raw_id,
+                                    "gap_frames": tail[0].frame_idx - head[-1].frame_idx - 1})
+            self._process_count_history(stable, head + tail)
+
+    def _reconnect_turns(self, frame_idx: int, seen_raw_ids: set[int]) -> None:
+        """Recover a short fragment after a turn at the line, once SID is cached.
+
+        A stationary/turning pig cannot be extrapolated using its old speed.
+        Check the new fragment's direction against the gap displacement and
+        the last few old steps instead. Only accept a unique pair, with the
+        original stable observation close to the line and a short gap.
+        """
+        if not self.args.enable_turn_reconnect or not self.args.enable_fast_track_reconnect:
+            return
+        confirm = max(2, self.args.raw_fragment_confirm_frames)
+        min_observations = max(confirm, self.args.turn_reconnect_min_observations)
+        max_missing = max(0, self.args.turn_reconnect_max_missing_frames)
+        cached = self._cached_stables()
+        pairs = []
+        for raw_id in sorted(seen_raw_ids):
+            raw = self.raw_tracks[raw_id]
+            if (raw.stable_id is not None or not raw.born_in_center
+                    or raw.consecutive_seen < confirm or len(raw.history) < min_observations):
+                continue
+            tail = list(raw.history)
+            first = tail[0]
+            if frame_idx - first.frame_idx > max_missing + min_observations:
+                continue
+            speed = self._fragment_velocity(tail)
+            if speed is None:
+                continue
+            new_side = side_of_line(first.cx, self.args.line_x, self.args.dead_zone)
+            if speed * new_side <= 0 or any(
+                    side_of_line(obs.cx, self.args.line_x, self.args.dead_zone) != new_side for obs in tail):
+                continue
+            for stable in cached:
+                last = stable.last_obs
+                assert last is not None
+                # An old ID must not also be observed anywhere during the
+                # new fragment, including IDs held in its recent history.
+                old_ids = {obs.raw_id for obs in stable.history}
+                if old_ids & seen_raw_ids or first.frame_idx <= last.frame_idx:
+                    continue
+                elapsed = first.frame_idx - last.frame_idx
+                if not 1 <= elapsed <= max_missing + 1:
+                    continue
+                old_side = side_of_line(last.cx, self.args.line_x, self.args.dead_zone)
+                if old_side * new_side != -1 or stable.last_side != old_side:
+                    continue
+                if abs(last.cx - self.args.line_x) > last.width / 2.0:
+                    continue
+                if not self._fragment_boxes_compatible(last, first):
+                    continue
+                if abs(first.cy - last.cy) > min(
+                        self.args.cache_motion_max_abs_dy, (last.height + first.height) / 4.0):
+                    continue
+                distance = float(np.hypot(first.cx - last.cx, first.cy - last.cy))
+                if distance > self.args.turn_reconnect_max_start_distance:
+                    continue
+                gap_speed = (first.cx - last.cx) / elapsed
+                # Permit acceleration from a standstill, but not an origin
+                # requiring an implausible jump or near-zero displacement.
+                if not 0.25 <= gap_speed / speed <= 1.5:
+                    continue
+                head = stable.history[-3:]
+                if len(head) < 3:
+                    continue
+                if not all(b.frame_idx == a.frame_idx + 1 and self._box_pair_reliable(a, b)
+                           for a, b in zip(head, head[1:])):
+                    continue
+                old_speed = (head[-1].cx - head[0].cx) / (head[-1].frame_idx - head[0].frame_idx)
+                # The old fragment must end stationary or turning toward the
+                # new direction, rather than moving away at speed.
+                if old_speed * new_side < -self.args.cache_motion_min_speed:
+                    continue
+                pairs.append((raw, stable, distance, elapsed))
+        for raw, stable, distance, elapsed in pairs:
+            if sum(r.raw_id == raw.raw_id for r, _, _, _ in pairs) != 1:
+                continue
+            if sum(s.stable_id == stable.stable_id for _, s, _, _ in pairs) != 1:
+                continue
+            new_history = list(raw.history)
+            source_raw_id = stable.last_obs.raw_id
+            raw.stable_id = stable.stable_id
+            self._activate_stable(stable, raw.raw_id, new_history[-1])
+            self._append_history(stable, new_history)
+            self._process_count_history(stable, new_history)
+            self._add_lifecycle_event(frame_idx, stable, raw.raw_id, "reconnect_after_turn", extra={
+                "source_raw_id": source_raw_id,
+                "gap_frames": elapsed - 1,
+                "start_distance": round(distance, 3),
+            })
 
     def _should_promote_crossed_center_raw(self, raw: RawTrack) -> bool:
         """判断非中心区出生的 raw track 是否已经稳定穿越中心区。"""
@@ -345,6 +567,196 @@ class StableTrackManager:
                 return True
         return False
 
+    def _is_gap_crossing_candidate(self, raw: RawTrack) -> bool:
+        """Retain a proven fast track across a short gap covering the count line.
+
+        Require a reliable moving segment before the gap and at least two
+        reliable observations after it. Normal history counting remains the
+        only source of crossing events; this method only permits promotion.
+        """
+        history = list(raw.history)
+        min_frames = max(2, int(self.args.fast_track_min_frames))
+        confirm_frames = max(2, int(self.args.fast_track_reappear_frames))
+        if len(history) < min_frames + confirm_frames:
+            return False
+        # Only the most recent gap can justify the current candidate.
+        split = next((i for i in range(len(history) - 1, 0, -1)
+                      if history[i].frame_idx - history[i - 1].frame_idx > 1), None)
+        if split is None:
+            return False
+        prev, cur = history[split - 1], history[split]
+        elapsed = cur.frame_idx - prev.frame_idx
+        if elapsed - 1 > max(0, self.args.fast_track_max_missing_frames):
+            return False
+        tail = history[split:]
+        if len(tail) < confirm_frames:
+            return False
+        old_side = side_of_line(prev.cx, self.args.line_x, self.args.dead_zone)
+        new_side = side_of_line(cur.cx, self.args.line_x, self.args.dead_zone)
+        if old_side * new_side != -1:
+            return False
+        for left, right in zip(tail, tail[1:]):
+            if right.frame_idx != left.frame_idx + 1 or not self._box_pair_reliable(left, right):
+                return False
+        if any(side_of_line(obs.cx, self.args.line_x, self.args.dead_zone) != new_side for obs in tail):
+            return False
+
+        segment = [prev]
+        for obs in reversed(history[:split - 1]):
+            if segment[0].frame_idx != obs.frame_idx + 1 or not self._box_pair_reliable(obs, segment[0]):
+                break
+            segment.insert(0, obs)
+        if not self._continuous_reliable_displacement_reached(
+            segment, min_frames, self.args.fast_track_min_displacement, True
+        ):
+            return False
+        direction = new_side
+        steps = [right.cx - left.cx for left, right in zip(segment, segment[1:])]
+        if any(step * direction <= 0 for step in steps):
+            return False
+        speed = float(np.median(steps[-5:]))
+        gap_speed = (cur.cx - prev.cx) / elapsed
+        if not 0.5 <= gap_speed / speed <= 2.0:
+            return False
+        if any((right.cx - left.cx) * direction <= 0 for left, right in zip(tail, tail[1:])):
+            return False
+        # Size can change gradually during missing frames. Check dimensions
+        # individually, rather than requiring adjacent-frame area ratios.
+        min_ratio = self.args.cache_motion_size_ratio_min
+        max_ratio = self.args.cache_motion_size_ratio_max
+        if min(prev.width, prev.height, cur.width, cur.height) <= 1.0:
+            return False
+        if not (min_ratio <= cur.width / prev.width <= max_ratio
+                and min_ratio <= cur.height / prev.height <= max_ratio):
+            return False
+        max_dy = self.args.cache_motion_max_abs_dy + (prev.height + cur.height) / 2.0
+        return abs(cur.cy - prev.cy) <= max_dy
+
+    def _sparse_crossing_history(self, raw: RawTrack) -> list[Observation]:
+        """Return a reliable suffix containing a confirmed crossing.
+
+        Compare neighboring elapsed-time velocities instead of rejecting
+        smooth acceleration against one global median. Restart evidence at
+        a gap, size/position discontinuity, reversal or abrupt speed change;
+        never bridge a rejected transition to manufacture a crossing.
+        """
+        if not self.args.enable_sparse_track_promote:
+            return []
+        history = list(raw.history)
+        min_observations = max(2, int(self.args.fast_track_min_frames))
+        if len(history) < min_observations:
+            return []
+        segment = [history[0]]
+        previous_speed = None
+        max_missing = max(0, int(self.args.sparse_track_max_missing_frames))
+        for prev, cur in zip(history, history[1:]):
+            elapsed = cur.frame_idx - prev.frame_idx
+            reliable = (
+                1 <= elapsed <= max_missing + 1
+                and self._box_pair_reliable(prev, cur)
+                and abs(cur.cy - prev.cy) <= self.args.cache_motion_max_abs_dy
+            )
+            speed = (cur.cx - prev.cx) / elapsed if elapsed > 0 else 0.0
+            if speed == 0:
+                reliable = False
+            if previous_speed is not None:
+                same_direction = previous_speed * speed > 0
+                # A per-transition ratio tolerates gradual acceleration and
+                # deceleration, but still rejects an isolated spatial jump.
+                ratio = abs(speed / previous_speed)
+                reliable = reliable and same_direction and 0.4 <= ratio <= 2.5
+            if reliable:
+                segment.append(cur)
+                previous_speed = speed
+            else:
+                segment = [cur]
+                previous_speed = None
+        if len(segment) < min_observations:
+            return []
+        pairs = list(zip(segment, segment[1:]))
+        if not any(cur.frame_idx - prev.frame_idx > 1 for prev, cur in pairs):
+            return []
+        span = segment[-1].frame_idx - segment[0].frame_idx + 1
+        if len(segment) / span < self.args.sparse_track_min_coverage:
+            return []
+        displacement = segment[-1].cx - segment[0].cx
+        if abs(displacement) < self.args.fast_track_min_displacement:
+            return []
+        direction = 1 if displacement > 0 else -1
+        sides = [side_of_line(obs.cx, self.args.line_x, self.args.dead_zone) for obs in segment]
+        if sides[0] != -direction:
+            return []
+        confirm = max(2, int(self.args.fast_track_reappear_frames))
+        if not all(side == direction for side in sides[-confirm:]):
+            return []
+        return segment
+
+    def _multi_gap_crossing_history(self, raw: RawTrack) -> list[Observation]:
+        """Confirm a same-ID crossing with fragmented reappearance evidence.
+
+        A longer gap is allowed only across the line, after a continuous
+        reliable run has already proved the minimum fast-track displacement.
+        Other gaps keep the sparse limit. A rejected transition discards all
+        earlier evidence, so counting never bridges an unverified prefix.
+        """
+        if not self.args.enable_sparse_track_promote:
+            return []
+        history = list(raw.history)
+        if not history:
+            return []
+        short_limit = max(0, int(self.args.sparse_track_max_missing_frames))
+        crossing_limit = max(0, int(self.args.fast_track_max_missing_frames))
+        min_frames = max(2, int(self.args.fast_track_min_frames))
+        segment = [history[0]]
+        previous_speed = None
+        crossing_index = None
+        for prev, cur in zip(history, history[1:]):
+            elapsed = cur.frame_idx - prev.frame_idx
+            speed = (cur.cx - prev.cx) / elapsed if elapsed > 0 else 0.0
+            old_side = side_of_line(prev.cx, self.args.line_x, self.args.dead_zone)
+            new_side = side_of_line(cur.cx, self.args.line_x, self.args.dead_zone)
+            long_crossing = (elapsed - 1 > short_limit and old_side * new_side == -1)
+            limit = crossing_limit if long_crossing else short_limit
+            reliable = (
+                1 <= elapsed <= limit + 1
+                and self._box_pair_reliable(prev, cur)
+                and abs(cur.cy - prev.cy) <= self.args.cache_motion_max_abs_dy
+                and speed != 0
+            )
+            if previous_speed is not None:
+                ratio = speed / previous_speed
+                low, high = (0.5, 2.0) if long_crossing else (0.4, 2.5)
+                reliable = reliable and low <= ratio <= high
+            if long_crossing:
+                reliable = reliable and self._continuous_reliable_displacement_reached(
+                    segment, min_frames, self.args.fast_track_min_displacement, True
+                )
+            if reliable:
+                if long_crossing:
+                    crossing_index = len(segment)
+                segment.append(cur)
+                previous_speed = speed
+            else:
+                segment = [cur]
+                previous_speed = None
+                crossing_index = None
+        confirm = max(2, int(self.args.fast_track_reappear_frames))
+        if crossing_index is None or len(segment) - crossing_index < confirm:
+            return []
+        span = segment[-1].frame_idx - segment[0].frame_idx + 1
+        if len(segment) / span < self.args.sparse_track_min_coverage:
+            return []
+        direction = 1 if segment[-1].cx > segment[0].cx else -1
+        if side_of_line(segment[0].cx, self.args.line_x, self.args.dead_zone) != -direction:
+            return []
+        if any(side_of_line(obs.cx, self.args.line_x, self.args.dead_zone) != direction
+               for obs in segment[crossing_index:]):
+            return []
+        return segment
+
+    def _is_sparse_crossing_candidate(self, raw: RawTrack) -> bool:
+        return bool(self._sparse_crossing_history(raw))
+
     def _is_fast_long_track_candidate(self, raw: RawTrack) -> bool:
         """满足连续稳定、过线和可靠位移条件的 raw track 可快速重连或升级。"""
         if raw.stable_id is not None:
@@ -352,6 +764,9 @@ class StableTrackManager:
         if not getattr(self.args, "enable_fast_track_reconnect", True):
             return False
         min_frames = int(getattr(self.args, "fast_track_min_frames", 10))
+        if (self._is_gap_crossing_candidate(raw) or self._is_sparse_crossing_candidate(raw)
+                or self._multi_gap_crossing_history(raw)):
+            return True
         if raw.consecutive_seen < min_frames:
             return False
         history = list(raw.history)
@@ -783,6 +1198,27 @@ class StableTrackManager:
                 best = (item, item_dist_pred, item_dist_last, item_iou, dist_pred)
         return best
 
+    def _reconnect_start_compatible(self, raw: RawTrack, stable: StableTrack, max_dist: float) -> bool:
+        """Validate the start of a candidate, before it approaches an old ID.
+
+        A new target entering far from the last stable observation must not
+        acquire that ID merely by moving close to its cached position later.
+        Simultaneously observed raw tracks also cannot be continuations.
+        """
+        if not raw.history or stable.last_obs is None:
+            return False
+        first = min(raw.history, key=lambda obs: obs.frame_idx)
+        reliable_history = self._sparse_crossing_history(raw) or self._multi_gap_crossing_history(raw)
+        if reliable_history and reliable_history[0].frame_idx != first.frame_idx:
+            # A rejected transition separates this candidate from its origin.
+            # Create a new stable ID; do not bridge it back to a cached ID.
+            return False
+        previous = stable.last_obs
+        if first.frame_idx <= previous.frame_idx:
+            return False
+        start_distance = float(np.hypot(first.cx - previous.cx, first.cy - previous.cy))
+        return start_distance <= max_dist
+
     def _reconnect_candidates(self, frame_idx: int, candidates: list[RawTrack], seen_raw_ids: set[int]) -> None:
         """在候选 raw track 和 cache stable track 之间做一次性最小 cost 匹配。"""
         candidates = [
@@ -804,6 +1240,8 @@ class StableTrackManager:
             for stable, cache_age, pred_x, pred_y in reconnectable:
                 assert stable.last_obs is not None
                 max_dist = self.args.reconnect_dist_short if cache_age <= self.args.reconnect_short_age else self.args.reconnect_dist_long
+                if not self._reconnect_start_compatible(raw, stable, max_dist):
+                    continue
                 match_obs, dist_pred, dist_last, iou, current_dist_pred = self._best_reconnect_observation(raw, stable, pred_x, pred_y)
                 if dist_pred > max_dist:
                     continue
@@ -824,9 +1262,13 @@ class StableTrackManager:
             stable.cache_vx = 0.0
             stable.cache_vy = 0.0
             stable.cache_pred_outside_frames = 0
+            # last_side describes the old track's final observation. Never
+            # replay earlier samples against it or count time backwards.
+            previous_frame = stable.last_seen
+            new_history = [obs for obs in raw.history if obs.frame_idx > previous_frame]
             stable.last_seen = raw.last_seen
-            self._append_history(stable, list(raw.history))
-            self._process_count_history(stable, list(raw.history))
+            self._append_history(stable, new_history)
+            self._process_count_history(stable, new_history)
             self._add_lifecycle_event(
                 frame_idx,
                 stable,
@@ -860,7 +1302,11 @@ class StableTrackManager:
             if not self._is_fast_long_track_candidate(raw):
                 continue
             stable = self._create_stable(raw, frame_idx, "promote_fast_track")
-            self._process_count_history(stable, list(raw.history))
+            # Keep full observations for diagnostics, but a sparse upgrade
+            # must only count the reliable suffix that justified promotion.
+            history = (self._sparse_crossing_history(raw) or self._multi_gap_crossing_history(raw)
+                       or list(raw.history))
+            self._process_count_history(stable, history)
 
     def _create_unmatched_center_stables(self, frame_idx: int, candidates: list[RawTrack]) -> None:
         """中心区出生的 raw track 在匹配失败后，根据稳定帧数创建新的 stable id。"""

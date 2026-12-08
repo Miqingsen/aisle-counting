@@ -16,7 +16,7 @@ from aisle_count.core.url_builder import build_abnormal_frame_url, publish_video
 from service.schemas import HistoryProcessResponse
 
 logger = get_logger("history_counting_service")
-VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
+VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".ts", ".ps"}
 
 
 @dataclass

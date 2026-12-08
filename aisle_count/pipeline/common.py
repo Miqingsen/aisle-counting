@@ -9,7 +9,7 @@ import numpy as np
 
 from aisle_count.core.exceptions import PipelineError
 
-VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".m4v"}
+VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".ts", ".ps"}
 WORK_WIDTH = 1280
 WORK_HEIGHT = 736
 OUTPUT_WIDTH = 1280

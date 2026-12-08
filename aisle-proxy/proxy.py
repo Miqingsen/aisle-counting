@@ -3,6 +3,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import hashlib
+from datetime import datetime, timezone
+import uuid
+from contextlib import asynccontextmanager
 import signal
 import shutil
 import subprocess
@@ -28,7 +32,7 @@ TEST_SOURCE_IP_PREFIXES = tuple(
     if item.strip()
 )
 POLL_INTERVAL_SECONDS = float(os.getenv("POLL_INTERVAL_SECONDS", "5"))
-POLL_TIMEOUT_SECONDS = float(os.getenv("POLL_TIMEOUT_SECONDS", "21600"))
+POLL_TIMEOUT_SECONDS = float(os.getenv("POLL_TIMEOUT_SECONDS", "28800"))
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(2 * 1024 * 1024 * 1024)))
 VIDEO_CACHE_DIR = Path(os.getenv("VIDEO_CACHE_DIR", "/mnt/sdc/deepseek_vllm/fengshuisheng/others/aisle-proxy/video-cache"))
 KEEP_SOURCE_VIDEOS = os.getenv("KEEP_SOURCE_VIDEOS", "true").lower() not in {"0", "false", "no"}
@@ -59,12 +63,34 @@ ALLOWED_VIDEO_HOST_PREFIXES = tuple(
     for item in os.getenv("ALLOWED_VIDEO_HOST_PREFIXES", "192.168.2.199,192.168.").split(",")
     if item.strip()
 )
-VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".m4v", ".ts"}
+VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".flv", ".m4v", ".ts", ".ps"}
 
-app = FastAPI(title="aisle-proxy")
+@asynccontextmanager
+async def lifespan(_app):
+    await log_startup()
+    try:
+        yield
+    finally:
+        await log_shutdown()
+
+
+app = FastAPI(title="aisle-proxy", lifespan=lifespan)
 client = httpx.AsyncClient(timeout=3600.0)
 logger = logging.getLogger("aisle-proxy")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+
+
+class EventFormatter(logging.Formatter):
+    def formatTime(self, record, datefmt=None):
+        return datetime.fromtimestamp(record.created, timezone.utc).isoformat(timespec="milliseconds")
+
+
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(EventFormatter("%(asctime)s %(levelname)s pid=%(process)d %(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+BUILD_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 watched_tasks: set[str] = set()
 task_callback_targets: dict[str, tuple[str, str, str]] = {}
 task_types: dict[str, str] = {}
@@ -72,6 +98,29 @@ task_history_mv_names: dict[str, str] = {}
 video_url_map: dict[str, str] = {}
 downloading_videos: set[str] = set()
 realtime_relay_processes: dict[str, subprocess.Popen] = {}
+relay_observers: set[asyncio.Task] = set()
+relay_stop_reasons: dict[int, str] = {}
+
+
+async def log_startup():
+    logger.info(
+        "proxy startup: source=%s sha256=%s cwd=%s target=%s poll_interval_s=%s poll_timeout_s=%s policy=retry_preserve_relay",
+        Path(__file__).resolve(), BUILD_SHA256, Path.cwd(), _mask_url(TARGET),
+        POLL_INTERVAL_SECONDS, POLL_TIMEOUT_SECONDS,
+    )
+
+
+async def log_shutdown():
+    logger.warning("proxy shutdown: watched_tasks=%s relay_states=%s", sorted(watched_tasks),
+                   {task_id: _relay_state(task_id) for task_id in realtime_relay_processes})
+
+
+def _relay_state(task_id: str) -> str:
+    process = realtime_relay_processes.get(task_id)
+    if process is None:
+        return "none"
+    code = process.poll()
+    return f"pid:{process.pid},state:{'running' if code is None else 'exited'},returncode:{code}"
 
 
 def _autodl_headers(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -156,6 +205,8 @@ def _system_metrics_payload() -> dict:
 async def health():
     return {
         "status": "ok",
+        "build_sha256": BUILD_SHA256,
+        "poll_failure_policy": "retry_preserve_relay",
         "metrics": _system_metrics_payload(),
         "target": TARGET,
         "test_finish_target": TEST_FINISH_TARGET,
@@ -280,15 +331,43 @@ def _build_rtsp_url(payload: dict) -> str:
 
 
 def _mask_url(url: str) -> str:
-    parsed = urlparse(str(url or ""))
-    if not parsed.password:
-        return url
-    username = parsed.username or ""
-    host = parsed.hostname or ""
-    netloc = f"{username}:***@{host}"
-    if parsed.port:
-        netloc = f"{netloc}:{parsed.port}"
-    return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
+    try:
+        parsed = urlparse(str(url or ""))
+        host = parsed.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        if parsed.port:
+            host = f"{host}:{parsed.port}"
+        netloc = f"***:***@{host}" if parsed.username is not None else host
+        return urlunparse((parsed.scheme, netloc, parsed.path, "", "REDACTED" if parsed.query else "", ""))
+    except ValueError:
+        return "<invalid-url>"
+
+
+def _relay_log_marker(log_path: Path, message: str) -> None:
+    try:
+        with log_path.open("ab") as log_file:
+            stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            log_file.write(f"\n{stamp} {message}\n".encode("utf-8"))
+    except OSError:
+        logger.exception("relay lifecycle log unavailable: log=%s", log_path)
+
+
+async def _observe_relay_exit(task_id: str, process: subprocess.Popen, log_path: Path) -> None:
+    started = asyncio.get_running_loop().time()
+    try:
+        while process.poll() is None:
+            await asyncio.sleep(2)
+        reason = relay_stop_reasons.pop(process.pid, "process_exit_without_proxy_stop")
+        elapsed = asyncio.get_running_loop().time() - started
+        log = logger.info if reason != "process_exit_without_proxy_stop" else logger.error
+        log("realtime relay exited: task_id=%s pid=%s returncode=%s reason=%s lifetime_s=%.3f log=%s",
+            task_id, process.pid, process.returncode, reason, elapsed, log_path)
+        _relay_log_marker(log_path, f"relay_exit task_id={task_id} pid={process.pid} returncode={process.returncode} reason={reason}")
+    except asyncio.CancelledError:
+        logger.warning("relay exit observer cancelled: task_id=%s pid=%s returncode=%s action=no_signal_sent",
+                       task_id, process.pid, process.poll())
+        raise
 
 
 async def _wait_relay_ready(stream_key: str) -> None:
@@ -315,13 +394,14 @@ async def _start_realtime_relay(task_id: str, payload: dict) -> str:
         return ""
     existing_stream_url = str(payload.get("streamUrl") or payload.get("stream_url") or "").strip()
     if existing_stream_url:
-        logger.info("realtime relay skipped: task_id=%s existing streamUrl=%s", task_id, existing_stream_url)
+        logger.info("realtime relay skipped: task_id=%s existing streamUrl=%s", task_id, _mask_url(existing_stream_url))
         return existing_stream_url
     if not task_id:
         raise RuntimeError("missing taskId for realtime relay")
 
     old_process = realtime_relay_processes.get(task_id)
     if old_process and old_process.poll() is None:
+        logger.info("realtime relay reused: task_id=%s pid=%s", task_id, old_process.pid)
         return f"{REALTIME_RELAY_AUTODL_BASE_URL.rstrip('/')}/{_safe_stream_key(task_id)}.flv"
 
     rtsp_url = _build_rtsp_url(payload)
@@ -331,7 +411,7 @@ async def _start_realtime_relay(task_id: str, payload: dict) -> str:
 
     FFMPEG_LOG_DIR.mkdir(parents=True, exist_ok=True)
     log_path = FFMPEG_LOG_DIR / f"{stream_key}.log"
-    log_file = log_path.open("ab", buffering=0)
+    _relay_log_marker(log_path, f"relay_start task_id={task_id} proxy_pid={os.getpid()} build={BUILD_SHA256}")
     args = [
         FFMPEG_BIN,
         "-hide_banner",
@@ -382,13 +462,13 @@ async def _start_realtime_relay(task_id: str, payload: dict) -> str:
         autodl_stream_url,
         log_path,
     )
-    process = subprocess.Popen(
-        args,
-        stdout=log_file,
-        stderr=log_file,
-        start_new_session=True,
-    )
+    with log_path.open("ab", buffering=0) as log_file:
+        process = subprocess.Popen(args, stdout=log_file, stderr=log_file, start_new_session=True)
     realtime_relay_processes[task_id] = process
+    logger.info("realtime relay spawned: task_id=%s pid=%s log=%s", task_id, process.pid, log_path)
+    observer = asyncio.create_task(_observe_relay_exit(task_id, process, log_path))
+    relay_observers.add(observer)
+    observer.add_done_callback(relay_observers.discard)
     await _wait_relay_ready(stream_key)
     if process.poll() is not None:
         raise RuntimeError(f"ffmpeg relay exited early: task_id={task_id} code={process.returncode} log={log_path}")
@@ -400,20 +480,25 @@ async def _start_realtime_relay(task_id: str, payload: dict) -> str:
     return autodl_stream_url
 
 
-def _stop_realtime_relay(task_id: str) -> None:
+def _stop_realtime_relay(task_id: str, *, reason: str) -> None:
     process = realtime_relay_processes.pop(task_id, None)
     if not process:
+        logger.info("realtime relay stop skipped: task_id=%s reason=%s state=none", task_id, reason)
         return
     if process.poll() is not None:
-        logger.info("realtime relay already stopped: task_id=%s pid=%s code=%s", task_id, process.pid, process.returncode)
+        logger.info("realtime relay already stopped: task_id=%s pid=%s code=%s reason=%s", task_id, process.pid, process.returncode, reason)
         return
-    logger.info("realtime relay stop: task_id=%s pid=%s", task_id, process.pid)
+    logger.info("realtime relay stop requested: task_id=%s pid=%s reason=%s signal=SIGTERM", task_id, process.pid, reason)
+    relay_stop_reasons[process.pid] = reason
     try:
         os.killpg(process.pid, signal.SIGTERM)
+        logger.info("realtime relay signal sent: task_id=%s pid=%s reason=%s signal=SIGTERM", task_id, process.pid, reason)
     except ProcessLookupError:
+        logger.info("realtime relay signal skipped: task_id=%s pid=%s reason=%s state=process_missing", task_id, process.pid, reason)
         return
     except Exception as exc:
-        logger.warning("failed to terminate realtime relay: task_id=%s pid=%s error=%s", task_id, process.pid, exc)
+        relay_stop_reasons.pop(process.pid, None)
+        logger.exception("failed to terminate realtime relay: task_id=%s pid=%s reason=%s error_type=%s", task_id, process.pid, reason, type(exc).__name__)
         return
 
 
@@ -675,13 +760,31 @@ async def _cache_and_upload_video(video_url: str, task_id: str) -> str:
 
 
 async def _watch_task(task_id: str) -> None:
-    started = asyncio.get_running_loop().time()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    watch_id = uuid.uuid4().hex[:12]
+    progress_url = f"{TARGET}/api/v1/progress/{task_id}"
+    last_success = None
+    last_success_at = "never"
+    last_status = "unknown"
+    last_frames = None
+    last_progress = None
+    last_heartbeat = started - 60
+    outage_started = None
+    stop_reason = "watch_exit_unconfirmed"
+    stop_relay = False
+    consecutive_poll_errors = 0
     watched_tasks.add(task_id)
     env_name, finish_target, _view_target = _callback_targets_for_task(task_id)
-    logger.info("start watching task: %s env=%s finish_target=%s", task_id, env_name, finish_target)
+    logger.info("start watching task: task_id=%s watch_id=%s env=%s finish_target=%s url=%s total_timeout_s=%s relay=%s",
+                task_id, watch_id, env_name, _mask_url(finish_target), _mask_url(progress_url), POLL_TIMEOUT_SECONDS, _relay_state(task_id))
     try:
         while True:
             if asyncio.get_running_loop().time() - started > POLL_TIMEOUT_SECONDS:
+                stop_relay = True
+                stop_reason = "poll_deadline_exceeded"
+                logger.error("progress watch deadline exceeded: task_id=%s watch_id=%s elapsed_s=%.3f limit_s=%s failures=%s last_success_at=%s last_status=%s last_frames=%s relay=%s action=stop_relay",
+                             task_id, watch_id, loop.time() - started, POLL_TIMEOUT_SECONDS, consecutive_poll_errors, last_success_at, last_status, last_frames, _relay_state(task_id))
                 callback_payload = {"taskId": int(task_id) if task_id.isdigit() else task_id, "countActual": 0, "videoUrl": "", "imgUrls": [], "status": 0, "error": "poll timeout"}
                 history_mv_name = task_history_mv_names.get(task_id)
                 if history_mv_name:
@@ -689,11 +792,57 @@ async def _watch_task(task_id: str) -> None:
                 await _send_finish_to_platform(callback_payload, finish_target, env_name)
                 return
 
-            resp = await client.get(f"{TARGET}/api/v1/progress/{task_id}", timeout=30.0, headers=_autodl_headers())
-            progress = resp.json()
-            data = progress.get("data") or {}
-            status = str(data.get("status") or "")
+            poll_started = loop.time()
+            resp = None
+            application_code = None
+            try:
+                resp = await client.get(progress_url, timeout=30.0, headers=_autodl_headers())
+                resp.raise_for_status()
+                progress = resp.json()
+                application_code = progress.get("code") if isinstance(progress, dict) else None
+                if not isinstance(progress, dict) or progress.get("code") != 200:
+                    raise ValueError("progress response has no successful application code")
+                data = progress.get("data")
+                if not isinstance(data, dict) or not data.get("status"):
+                    raise ValueError("progress response is missing task status")
+                status = str(data["status"])
+            except (httpx.HTTPError, ValueError) as exc:
+                consecutive_poll_errors += 1
+                if outage_started is None:
+                    outage_started = poll_started
+                retry_delay = min(30.0, max(1.0, POLL_INTERVAL_SECONDS) * (2 ** min(consecutive_poll_errors - 1, 5)))
+                remaining = POLL_TIMEOUT_SECONDS - (asyncio.get_running_loop().time() - started)
+                logger.warning(
+                    "progress poll failed; keeping relay alive: task_id=%s watch_id=%s attempt=%s error_type=%s cause_type=%s http_status=%s application_code=%s url=%s duration_ms=%.1f retry_in=%.1fs last_success_at=%s last_success_age_s=%s last_status=%s last_frames=%s last_progress=%s relay=%s action=preserve_relay",
+                    task_id, watch_id, consecutive_poll_errors, type(exc).__name__, type(exc.__cause__).__name__ if exc.__cause__ else "none",
+                    resp.status_code if resp is not None else "none", application_code, _mask_url(progress_url), (loop.time() - poll_started) * 1000,
+                    max(0.0, min(retry_delay, remaining)), last_success_at,
+                    round(loop.time() - last_success, 3) if last_success is not None else "never",
+                    last_status, last_frames, last_progress, _relay_state(task_id),
+                    exc_info=True,
+                )
+                await asyncio.sleep(max(0.0, min(retry_delay, remaining)))
+                continue
+            if consecutive_poll_errors:
+                logger.info("progress poll recovered: task_id=%s watch_id=%s failures=%s outage_s=%.3f status=%s relay=%s",
+                            task_id, watch_id, consecutive_poll_errors, loop.time() - outage_started, status, _relay_state(task_id))
+                consecutive_poll_errors = 0
+                outage_started = None
+            last_success = loop.time()
+            last_success_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            last_frames = data.get("processed_frames", data.get("processedFrames"))
+            last_progress = data.get("overall_progress", data.get("stage_progress"))
+            if status != last_status or last_success - last_heartbeat >= 60:
+                logger.info("progress poll success: task_id=%s watch_id=%s status=%s processed_frames=%s total_frames=%s progress=%s duration_ms=%.1f relay=%s",
+                            task_id, watch_id, status, last_frames, data.get("total_frames", data.get("totalFrames")), last_progress,
+                            (loop.time() - poll_started) * 1000, _relay_state(task_id))
+                last_heartbeat = last_success
+            last_status = status
             if status in {"completed", "failed"}:
+                stop_relay = True
+                stop_reason = f"task_{status}"
+                logger.info("task terminal confirmed: task_id=%s watch_id=%s status=%s processed_frames=%s progress=%s action=callback_then_stop_relay",
+                            task_id, watch_id, status, last_frames, last_progress)
                 result = _extract_result(progress)
                 callback_payload = {
                     "taskId": int(task_id) if task_id.isdigit() else task_id,
@@ -715,14 +864,22 @@ async def _watch_task(task_id: str) -> None:
                 await _send_finish_to_platform(callback_payload, finish_target, env_name)
                 return
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
+    except asyncio.CancelledError:
+        logger.warning("watch task cancelled: task_id=%s watch_id=%s stop_reason=%s", task_id, watch_id, stop_reason)
+        raise
     except Exception as exc:
-        logger.exception("watch task failed: task_id=%s error=%s", task_id, exc)
+        logger.exception("watch task failed: task_id=%s watch_id=%s error_type=%s stop_reason=%s", task_id, watch_id, type(exc).__name__, stop_reason)
     finally:
         watched_tasks.discard(task_id)
-        task_callback_targets.pop(task_id, None)
-        task_types.pop(task_id, None)
-        task_history_mv_names.pop(task_id, None)
-        _stop_realtime_relay(task_id)
+        # A polling failure/cancellation does not mean the inference task ended.
+        if stop_relay:
+            task_callback_targets.pop(task_id, None)
+            task_types.pop(task_id, None)
+            task_history_mv_names.pop(task_id, None)
+            _stop_realtime_relay(task_id, reason=stop_reason)
+        else:
+            logger.warning("task watch exited without confirmed completion; relay preserved: task_id=%s watch_id=%s last_success_at=%s last_status=%s relay=%s action=preserve_relay_manual_check_required",
+                           task_id, watch_id, last_success_at, last_status, _relay_state(task_id))
 
 
 @app.post("/callback/finish")
@@ -802,7 +959,7 @@ async def proxy(path: str, request: Request):
                 request_payload["streamUrl"] = relay_stream_url
                 body = json.dumps(request_payload, ensure_ascii=False).encode("utf-8")
                 headers["content-type"] = "application/json"
-                logger.info("realtime submit relay injected: task_id=%s streamUrl=%s", task_id, relay_stream_url)
+                logger.info("realtime submit relay injected: task_id=%s streamUrl=%s", task_id, _mask_url(relay_stream_url))
         except Exception as exc:
             logger.exception("realtime relay failed: error=%s", exc)
             task_id = ""
@@ -812,20 +969,31 @@ async def proxy(path: str, request: Request):
             except Exception:
                 pass
             if task_id:
-                _stop_realtime_relay(task_id)
+                _stop_realtime_relay(task_id, reason="relay_start_failed")
             return Response(
                 content=json.dumps({"success": False, "message": f"实时视频转流失败: {exc}"}, ensure_ascii=False).encode("utf-8"),
                 status_code=502,
                 media_type="application/json",
             )
 
-    resp = await client.request(
-        request.method,
-        url,
-        params=request.query_params,
-        content=body,
-        headers=_autodl_headers(headers),
-    )
+    is_submit = request.method == "POST" and path in {"api/v1/history/process", "api/v1/video/realtime/process"}
+    submit_task_id = _extract_task_id(request_payload) if is_submit else ""
+    forward_started = asyncio.get_running_loop().time()
+    try:
+        resp = await client.request(
+            request.method, url, params=request.query_params, content=body,
+            headers=_autodl_headers(headers),
+        )
+    except httpx.HTTPError as exc:
+        logger.exception("upstream request failed: task_id=%s method=%s url=%s duration_ms=%.1f error_type=%s relay=%s action=no_cleanup submission_state=unknown",
+                         submit_task_id, request.method, _mask_url(url),
+                         (asyncio.get_running_loop().time() - forward_started) * 1000,
+                         type(exc).__name__, _relay_state(submit_task_id))
+        raise
+    if is_submit:
+        logger.info("task submit response: task_id=%s method=%s url=%s http_status=%s duration_ms=%.1f relay=%s",
+                    submit_task_id, request.method, _mask_url(url), resp.status_code,
+                    (asyncio.get_running_loop().time() - forward_started) * 1000, _relay_state(submit_task_id))
     if request.method == "POST" and path in {"api/v1/history/process", "api/v1/video/realtime/process"} and resp.status_code == 200:
         try:
             request_payload = json.loads(body.decode("utf-8")) if body else {}

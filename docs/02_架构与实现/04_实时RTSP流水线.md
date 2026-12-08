@@ -46,6 +46,12 @@ REALTIME_FFMPEG_VF=scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:
 
 平台如果请求 `/videos/{filename}` 404，检查文件是否已经复制到 `outputs/videos`。
 
+实时预览通过独立的 FFmpeg FIFO 输出推送。首次连接失败、连接超时或中途断开时持续重连，重试间隔 1 秒，恢复时从关键帧开始播放。预览队列最多保留 60 个编码包，满时丢弃预览包，避免网络阻塞拖住本地 MP4；本地录像不通过这个队列，不丢弃录像帧。编码使用低延迟设置，减少等待画面和触发 SRS 发布超时的机会。
+
+`need_video=false` 只关闭 MP4 保存；配置了推流地址时仍生成实时预览。预览在任务结束后停止，已结束任务应播放结果 MP4。播放器在 HTTP-FLV 连接断开后也需要重新加载同一个播放地址，后端重推不能恢复浏览器已关闭的连接。
+
+回归验证：`python -m unittest aisle_count.tests.test_realtime_preview -v`。测试使用本机独立 RTMP 端口，覆盖首次连接失败恢复、播放中接收端重启、预览不可达时录像帧数完整、不保存视频时仍可预览；不调用摄像头、模型或平台回调。
+
 ## 6. 性能日志
 
 实时日志中常见字段：

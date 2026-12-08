@@ -6,6 +6,7 @@
 
 import sys
 import logging
+from datetime import datetime
 from pathlib import Path
 from logging.handlers import RotatingFileHandler
 from typing import Optional
@@ -13,7 +14,12 @@ from typing import Optional
 from .config import settings
 
 
-class ColoredFormatter(logging.Formatter):
+class TimestampFormatter(logging.Formatter):
+    def formatTime(self, record, datefmt=None):
+        return datetime.fromtimestamp(record.created).astimezone().isoformat(timespec="milliseconds")
+
+
+class ColoredFormatter(TimestampFormatter):
     """彩色日志格式化器"""
     
     # ANSI颜色码
@@ -27,9 +33,13 @@ class ColoredFormatter(logging.Formatter):
     }
     
     def format(self, record):
-        log_color = self.COLORS.get(record.levelname, self.COLORS['RESET'])
-        record.levelname = f"{log_color}{record.levelname}{self.COLORS['RESET']}"
-        return super().format(record)
+        original_level = record.levelname
+        log_color = self.COLORS.get(original_level, self.COLORS['RESET'])
+        try:
+            record.levelname = f"{log_color}{original_level}{self.COLORS['RESET']}"
+            return super().format(record)
+        finally:
+            record.levelname = original_level
 
 
 class EnsureDirRotatingFileHandler(RotatingFileHandler):
@@ -77,13 +87,14 @@ def setup_logger(
     logger.setLevel(getattr(logging, log_level.upper()))
     
     # 日志格式
-    log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    log_format = '%(asctime)s - %(name)s - %(levelname)s - pid=%(process)d thread=%(threadName)s - %(message)s'
     date_format = '%Y-%m-%d %H:%M:%S'
     
     # 控制台处理器（带颜色）
     console_handler = logging.StreamHandler(sys.stdout)
     console_handler.setLevel(logging.DEBUG)
-    console_formatter = ColoredFormatter(log_format, date_format)
+    formatter_type = ColoredFormatter if sys.stdout.isatty() else TimestampFormatter
+    console_formatter = formatter_type(log_format, date_format)
     console_handler.setFormatter(console_formatter)
     logger.addHandler(console_handler)
     
@@ -99,7 +110,7 @@ def setup_logger(
             encoding='utf-8'
         )
         file_handler.setLevel(logging.DEBUG)
-        file_formatter = logging.Formatter(log_format, date_format)
+        file_formatter = TimestampFormatter(log_format, date_format)
         file_handler.setFormatter(file_formatter)
         logger.addHandler(file_handler)
     

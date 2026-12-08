@@ -50,6 +50,24 @@ stable_tracker:
   fast_track_min_displacement: 360
   fast_track_require_line_cross: true
   fast_track_require_reliable_boxes: true
+  # 同一 raw ID 跨线短暂丢失时，保留之前可靠的快速轨迹。
+  fast_track_max_missing_frames: 25
+  fast_track_reappear_frames: 2
+  # 多次短暂缺帧：累计真实观测，检查覆盖率与按帧间隔计算的速度。
+  enable_sparse_track_promote: true
+  sparse_track_max_missing_frames: 5
+  sparse_track_min_coverage: 0.5
+  # 未成为 SID 就断开的短轨迹：仅衔接运动一致且无歧义的跨线片段。
+  # 计数线附近转身后换 raw ID：用新片段运动确认短时 SID 重连。
+  enable_turn_reconnect: true
+  turn_reconnect_max_missing_frames: 25
+  turn_reconnect_min_observations: 5
+  turn_reconnect_max_start_distance: 250
+  enable_raw_fragment_reconnect: true
+  raw_fragment_min_observations: 5
+  raw_fragment_confirm_frames: 4
+  raw_fragment_max_missing_frames: 25
+  raw_fragment_max_prediction_error: 80
   enable_fast_exit_reconnect: true
   fast_exit_min_frames: 10
   fast_exit_min_displacement: 360

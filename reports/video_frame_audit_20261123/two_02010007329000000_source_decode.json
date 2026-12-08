@@ -1,0 +1,2883 @@
+{
+  "group": "two",
+  "id": "02010007329000000",
+  "kind": "source",
+  "returncode": 0,
+  "decoded_frames": 53438,
+  "elapsed_s": 277.92,
+  "adjacent_identical_reduced_frames": 0,
+  "max_identical_run_frames": 1,
+  "identical_runs_at_least_5frames": [],
+  "freeze_events": [
+    {
+      "type": "freeze_start",
+      "value": 1.677
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1.877
+    },
+    {
+      "type": "freeze_start",
+      "value": 8.668
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 8.868
+    },
+    {
+      "type": "freeze_start",
+      "value": 21.731
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 21.97
+    },
+    {
+      "type": "freeze_start",
+      "value": 22.13
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 22.33
+    },
+    {
+      "type": "freeze_start",
+      "value": 22.729
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 22.929
+    },
+    {
+      "type": "freeze_start",
+      "value": 29.72
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 29.92
+    },
+    {
+      "type": "freeze_start",
+      "value": 31.717
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 31.917
+    },
+    {
+      "type": "freeze_start",
+      "value": 41.864
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 42.064
+    },
+    {
+      "type": "freeze_start",
+      "value": 42.223
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 42.423
+    },
+    {
+      "type": "freeze_start",
+      "value": 42.423
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 42.623
+    },
+    {
+      "type": "freeze_start",
+      "value": 61.917
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 62.157
+    },
+    {
+      "type": "freeze_start",
+      "value": 62.356
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 62.556
+    },
+    {
+      "type": "freeze_start",
+      "value": 62.716
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 62.916
+    },
+    {
+      "type": "freeze_start",
+      "value": 75.898
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 76.098
+    },
+    {
+      "type": "freeze_start",
+      "value": 82.05
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 82.29
+    },
+    {
+      "type": "freeze_start",
+      "value": 89.041
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 89.241
+    },
+    {
+      "type": "freeze_start",
+      "value": 94.034
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 94.234
+    },
+    {
+      "type": "freeze_start",
+      "value": 100.026
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 100.226
+    },
+    {
+      "type": "freeze_start",
+      "value": 101.704
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 101.904
+    },
+    {
+      "type": "freeze_start",
+      "value": 112.689
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 112.889
+    },
+    {
+      "type": "freeze_start",
+      "value": 120.838
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 121.078
+    },
+    {
+      "type": "freeze_start",
+      "value": 121.078
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 121.278
+    },
+    {
+      "type": "freeze_start",
+      "value": 121.278
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 121.478
+    },
+    {
+      "type": "freeze_start",
+      "value": 121.837
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 122.037
+    },
+    {
+      "type": "freeze_start",
+      "value": 139.813
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 140.013
+    },
+    {
+      "type": "freeze_start",
+      "value": 142.25
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 142.45
+    },
+    {
+      "type": "freeze_start",
+      "value": 148.242
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 148.442
+    },
+    {
+      "type": "freeze_start",
+      "value": 150.239
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 150.439
+    },
+    {
+      "type": "freeze_start",
+      "value": 182.316
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 182.516
+    },
+    {
+      "type": "freeze_start",
+      "value": 183.315
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 183.515
+    },
+    {
+      "type": "freeze_start",
+      "value": 192.303
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 192.503
+    },
+    {
+      "type": "freeze_start",
+      "value": 200.292
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 200.492
+    },
+    {
+      "type": "freeze_start",
+      "value": 202.05
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 202.25
+    },
+    {
+      "type": "freeze_start",
+      "value": 214.034
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 214.234
+    },
+    {
+      "type": "freeze_start",
+      "value": 216.031
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 216.231
+    },
+    {
+      "type": "freeze_start",
+      "value": 223.821
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 224.021
+    },
+    {
+      "type": "freeze_start",
+      "value": 232.809
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 233.009
+    },
+    {
+      "type": "freeze_start",
+      "value": 241.797
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 241.997
+    },
+    {
+      "type": "freeze_start",
+      "value": 243.235
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 243.435
+    },
+    {
+      "type": "freeze_start",
+      "value": 246.231
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 246.431
+    },
+    {
+      "type": "freeze_start",
+      "value": 278.947
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 279.147
+    },
+    {
+      "type": "freeze_start",
+      "value": 282.303
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 282.503
+    },
+    {
+      "type": "freeze_start",
+      "value": 291.291
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 291.491
+    },
+    {
+      "type": "freeze_start",
+      "value": 293.288
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 293.488
+    },
+    {
+      "type": "freeze_start",
+      "value": 303.075
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 303.275
+    },
+    {
+      "type": "freeze_start",
+      "value": 308.068
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 308.268
+    },
+    {
+      "type": "freeze_start",
+      "value": 317.056
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 317.256
+    },
+    {
+      "type": "freeze_start",
+      "value": 341.983
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 342.183
+    },
+    {
+      "type": "freeze_start",
+      "value": 342.982
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 343.182
+    },
+    {
+      "type": "freeze_start",
+      "value": 358.96
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 359.16
+    },
+    {
+      "type": "freeze_start",
+      "value": 362.196
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 362.396
+    },
+    {
+      "type": "freeze_start",
+      "value": 363.195
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 363.395
+    },
+    {
+      "type": "freeze_start",
+      "value": 370.185
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 370.385
+    },
+    {
+      "type": "freeze_start",
+      "value": 380.172
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 380.372
+    },
+    {
+      "type": "freeze_start",
+      "value": 381.93
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 382.13
+    },
+    {
+      "type": "freeze_start",
+      "value": 398.907
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 399.107
+    },
+    {
+      "type": "freeze_start",
+      "value": 400.904
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 401.104
+    },
+    {
+      "type": "freeze_start",
+      "value": 402.103
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 402.343
+    },
+    {
+      "type": "freeze_start",
+      "value": 402.502
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 402.702
+    },
+    {
+      "type": "freeze_start",
+      "value": 413.088
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 413.288
+    },
+    {
+      "type": "freeze_start",
+      "value": 423.874
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 424.074
+    },
+    {
+      "type": "freeze_start",
+      "value": 430.864
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 431.064
+    },
+    {
+      "type": "freeze_start",
+      "value": 443.168
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 443.368
+    },
+    {
+      "type": "freeze_start",
+      "value": 443.687
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 443.887
+    },
+    {
+      "type": "freeze_start",
+      "value": 445.165
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 445.365
+    },
+    {
+      "type": "freeze_start",
+      "value": 460.145
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 460.345
+    },
+    {
+      "type": "freeze_start",
+      "value": 470.132
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 470.332
+    },
+    {
+      "type": "freeze_start",
+      "value": 479.12
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 479.32
+    },
+    {
+      "type": "freeze_start",
+      "value": 481.117
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 481.317
+    },
+    {
+      "type": "freeze_start",
+      "value": 482.675
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 482.875
+    },
+    {
+      "type": "freeze_start",
+      "value": 486.67
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 486.87
+    },
+    {
+      "type": "freeze_start",
+      "value": 497.655
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 497.855
+    },
+    {
+      "type": "freeze_start",
+      "value": 502.968
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 503.168
+    },
+    {
+      "type": "freeze_start",
+      "value": 509.959
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 510.159
+    },
+    {
+      "type": "freeze_start",
+      "value": 512.955
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 513.155
+    },
+    {
+      "type": "freeze_start",
+      "value": 518.947
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 519.147
+    },
+    {
+      "type": "freeze_start",
+      "value": 523.141
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 523.381
+    },
+    {
+      "type": "freeze_start",
+      "value": 523.9
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 524.1
+    },
+    {
+      "type": "freeze_start",
+      "value": 524.14
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 524.34
+    },
+    {
+      "type": "freeze_start",
+      "value": 543.155
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 543.394
+    },
+    {
+      "type": "freeze_start",
+      "value": 543.394
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 543.594
+    },
+    {
+      "type": "freeze_start",
+      "value": 543.594
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 543.794
+    },
+    {
+      "type": "freeze_start",
+      "value": 544.153
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 544.353
+    },
+    {
+      "type": "freeze_start",
+      "value": 545.152
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 545.352
+    },
+    {
+      "type": "freeze_start",
+      "value": 548.148
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 548.348
+    },
+    {
+      "type": "freeze_start",
+      "value": 559.133
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 559.333
+    },
+    {
+      "type": "freeze_start",
+      "value": 562.848
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 563.048
+    },
+    {
+      "type": "freeze_start",
+      "value": 582.981
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 583.221
+    },
+    {
+      "type": "freeze_start",
+      "value": 583.221
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 583.421
+    },
+    {
+      "type": "freeze_start",
+      "value": 583.421
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 583.621
+    },
+    {
+      "type": "freeze_start",
+      "value": 583.78
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 583.98
+    },
+    {
+      "type": "freeze_start",
+      "value": 603.075
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 603.314
+    },
+    {
+      "type": "freeze_start",
+      "value": 603.314
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 603.514
+    },
+    {
+      "type": "freeze_start",
+      "value": 603.514
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 603.714
+    },
+    {
+      "type": "freeze_start",
+      "value": 604.073
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 604.273
+    },
+    {
+      "type": "freeze_start",
+      "value": 607.069
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 607.269
+    },
+    {
+      "type": "freeze_start",
+      "value": 614.06
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 614.26
+    },
+    {
+      "type": "freeze_start",
+      "value": 619.053
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 619.253
+    },
+    {
+      "type": "freeze_start",
+      "value": 622.049
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 622.249
+    },
+    {
+      "type": "freeze_start",
+      "value": 623.168
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 623.407
+    },
+    {
+      "type": "freeze_start",
+      "value": 623.407
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 623.607
+    },
+    {
+      "type": "freeze_start",
+      "value": 623.607
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 623.807
+    },
+    {
+      "type": "freeze_start",
+      "value": 623.807
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 624.007
+    },
+    {
+      "type": "freeze_start",
+      "value": 624.166
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 624.366
+    },
+    {
+      "type": "freeze_start",
+      "value": 625.165
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 625.365
+    },
+    {
+      "type": "freeze_start",
+      "value": 627.162
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 627.362
+    },
+    {
+      "type": "freeze_start",
+      "value": 633.154
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 633.354
+    },
+    {
+      "type": "freeze_start",
+      "value": 662.955
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 663.194
+    },
+    {
+      "type": "freeze_start",
+      "value": 663.354
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 663.554
+    },
+    {
+      "type": "freeze_start",
+      "value": 663.554
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 663.754
+    },
+    {
+      "type": "freeze_start",
+      "value": 663.953
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 664.153
+    },
+    {
+      "type": "freeze_start",
+      "value": 664.952
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 665.152
+    },
+    {
+      "type": "freeze_start",
+      "value": 673.94
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 674.14
+    },
+    {
+      "type": "freeze_start",
+      "value": 675.937
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 676.137
+    },
+    {
+      "type": "freeze_start",
+      "value": 679.932
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 680.132
+    },
+    {
+      "type": "freeze_start",
+      "value": 683.128
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 683.367
+    },
+    {
+      "type": "freeze_start",
+      "value": 684.126
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 684.326
+    },
+    {
+      "type": "freeze_start",
+      "value": 690.118
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 690.318
+    },
+    {
+      "type": "freeze_start",
+      "value": 694.113
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 694.313
+    },
+    {
+      "type": "freeze_start",
+      "value": 703.221
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.279
+    },
+    {
+      "type": "freeze_end",
+      "value": 703.5
+    },
+    {
+      "type": "freeze_start",
+      "value": 703.5
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 703.7
+    },
+    {
+      "type": "freeze_start",
+      "value": 703.7
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 703.94
+    },
+    {
+      "type": "freeze_start",
+      "value": 703.94
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 704.14
+    },
+    {
+      "type": "freeze_start",
+      "value": 717.202
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 717.402
+    },
+    {
+      "type": "freeze_start",
+      "value": 722.715
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 722.915
+    },
+    {
+      "type": "freeze_start",
+      "value": 736.696
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 736.896
+    },
+    {
+      "type": "freeze_start",
+      "value": 744.685
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 744.885
+    },
+    {
+      "type": "freeze_start",
+      "value": 744.885
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.28
+    },
+    {
+      "type": "freeze_end",
+      "value": 745.165
+    },
+    {
+      "type": "freeze_start",
+      "value": 745.165
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 745.365
+    },
+    {
+      "type": "freeze_start",
+      "value": 745.564
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 745.804
+    },
+    {
+      "type": "freeze_start",
+      "value": 745.884
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 746.084
+    },
+    {
+      "type": "freeze_start",
+      "value": 751.876
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 752.076
+    },
+    {
+      "type": "freeze_start",
+      "value": 764.659
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 764.859
+    },
+    {
+      "type": "freeze_start",
+      "value": 770.651
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 770.851
+    },
+    {
+      "type": "freeze_start",
+      "value": 779.639
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 779.839
+    },
+    {
+      "type": "freeze_start",
+      "value": 784.792
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 785.032
+    },
+    {
+      "type": "freeze_start",
+      "value": 785.191
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 785.391
+    },
+    {
+      "type": "freeze_start",
+      "value": 785.391
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 785.591
+    },
+    {
+      "type": "freeze_start",
+      "value": 785.591
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 785.791
+    },
+    {
+      "type": "freeze_start",
+      "value": 789.785
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 789.985
+    },
+    {
+      "type": "freeze_start",
+      "value": 792.781
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 792.981
+    },
+    {
+      "type": "freeze_start",
+      "value": 804.925
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 805.125
+    },
+    {
+      "type": "freeze_start",
+      "value": 819.905
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 820.105
+    },
+    {
+      "type": "freeze_start",
+      "value": 824.579
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 824.779
+    },
+    {
+      "type": "freeze_start",
+      "value": 826.576
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 826.776
+    },
+    {
+      "type": "freeze_start",
+      "value": 832.568
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 832.768
+    },
+    {
+      "type": "freeze_start",
+      "value": 840.557
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 840.757
+    },
+    {
+      "type": "freeze_start",
+      "value": 844.752
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 844.992
+    },
+    {
+      "type": "freeze_start",
+      "value": 845.311
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 845.511
+    },
+    {
+      "type": "freeze_start",
+      "value": 868.041
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 868.241
+    },
+    {
+      "type": "freeze_start",
+      "value": 873.034
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 873.234
+    },
+    {
+      "type": "freeze_start",
+      "value": 875.031
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 875.231
+    },
+    {
+      "type": "freeze_start",
+      "value": 880.025
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 880.225
+    },
+    {
+      "type": "freeze_start",
+      "value": 884.019
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 884.219
+    },
+    {
+      "type": "freeze_start",
+      "value": 904.792
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 905.031
+    },
+    {
+      "type": "freeze_start",
+      "value": 905.031
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 905.231
+    },
+    {
+      "type": "freeze_start",
+      "value": 905.231
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 905.431
+    },
+    {
+      "type": "freeze_start",
+      "value": 905.431
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 905.631
+    },
+    {
+      "type": "freeze_start",
+      "value": 905.79
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 905.99
+    },
+    {
+      "type": "freeze_start",
+      "value": 921.769
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 921.969
+    },
+    {
+      "type": "freeze_start",
+      "value": 925.524
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 925.724
+    },
+    {
+      "type": "freeze_start",
+      "value": 926.003
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 926.203
+    },
+    {
+      "type": "freeze_start",
+      "value": 929.998
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 930.198
+    },
+    {
+      "type": "freeze_start",
+      "value": 940.983
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 941.183
+    },
+    {
+      "type": "freeze_start",
+      "value": 948.613
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 948.813
+    },
+    {
+      "type": "freeze_start",
+      "value": 952.608
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 952.808
+    },
+    {
+      "type": "freeze_start",
+      "value": 954.605
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 954.805
+    },
+    {
+      "type": "freeze_start",
+      "value": 964.712
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.279
+    },
+    {
+      "type": "freeze_end",
+      "value": 964.991
+    },
+    {
+      "type": "freeze_start",
+      "value": 964.991
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 965.231
+    },
+    {
+      "type": "freeze_start",
+      "value": 965.231
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 965.431
+    },
+    {
+      "type": "freeze_start",
+      "value": 965.431
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 965.67
+    },
+    {
+      "type": "freeze_start",
+      "value": 965.71
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 965.91
+    },
+    {
+      "type": "freeze_start",
+      "value": 986.842
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 987.042
+    },
+    {
+      "type": "freeze_start",
+      "value": 992.834
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 993.034
+    },
+    {
+      "type": "freeze_start",
+      "value": 1068.73
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1068.93
+    },
+    {
+      "type": "freeze_start",
+      "value": 1099.05
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1099.25
+    },
+    {
+      "type": "freeze_start",
+      "value": 1107.64
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1107.84
+    },
+    {
+      "type": "freeze_start",
+      "value": 1143.95
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1144.15
+    },
+    {
+      "type": "freeze_start",
+      "value": 1145.75
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1145.95
+    },
+    {
+      "type": "freeze_start",
+      "value": 1159.73
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1159.93
+    },
+    {
+      "type": "freeze_start",
+      "value": 1165.96
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1166.16
+    },
+    {
+      "type": "freeze_start",
+      "value": 1173.95
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1174.15
+    },
+    {
+      "type": "freeze_start",
+      "value": 1190.65
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1190.85
+    },
+    {
+      "type": "freeze_start",
+      "value": 1199.64
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1199.84
+    },
+    {
+      "type": "freeze_start",
+      "value": 1205.91
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 1206.15
+    },
+    {
+      "type": "freeze_start",
+      "value": 1206.31
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1206.51
+    },
+    {
+      "type": "freeze_start",
+      "value": 1218.89
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1219.09
+    },
+    {
+      "type": "freeze_start",
+      "value": 1226.12
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 1226.36
+    },
+    {
+      "type": "freeze_start",
+      "value": 1226.52
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1226.72
+    },
+    {
+      "type": "freeze_start",
+      "value": 1226.72
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1226.92
+    },
+    {
+      "type": "freeze_start",
+      "value": 1227.12
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1227.32
+    },
+    {
+      "type": "freeze_start",
+      "value": 1252.77
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1252.97
+    },
+    {
+      "type": "freeze_start",
+      "value": 1259.76
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1259.96
+    },
+    {
+      "type": "freeze_start",
+      "value": 1261.76
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1261.96
+    },
+    {
+      "type": "freeze_start",
+      "value": 1266.11
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1266.31
+    },
+    {
+      "type": "freeze_start",
+      "value": 1267.11
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1267.31
+    },
+    {
+      "type": "freeze_start",
+      "value": 1273.1
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1273.3
+    },
+    {
+      "type": "freeze_start",
+      "value": 1282.09
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1282.29
+    },
+    {
+      "type": "freeze_start",
+      "value": 1284.09
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1284.29
+    },
+    {
+      "type": "freeze_start",
+      "value": 1303.74
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1303.94
+    },
+    {
+      "type": "freeze_start",
+      "value": 1312.01
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1312.21
+    },
+    {
+      "type": "freeze_start",
+      "value": 1314.01
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1314.21
+    },
+    {
+      "type": "freeze_start",
+      "value": 1318.0
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1318.2
+    },
+    {
+      "type": "freeze_start",
+      "value": 1333.82
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1334.02
+    },
+    {
+      "type": "freeze_start",
+      "value": 1347.08
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 1347.32
+    },
+    {
+      "type": "freeze_start",
+      "value": 1348.08
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1348.28
+    },
+    {
+      "type": "freeze_start",
+      "value": 1366.06
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1366.26
+    },
+    {
+      "type": "freeze_start",
+      "value": 1366.41
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1366.62
+    },
+    {
+      "type": "freeze_start",
+      "value": 1376.4
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1376.6
+    },
+    {
+      "type": "freeze_start",
+      "value": 1382.39
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1382.59
+    },
+    {
+      "type": "freeze_start",
+      "value": 1386.51
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.239
+    },
+    {
+      "type": "freeze_end",
+      "value": 1386.75
+    },
+    {
+      "type": "freeze_start",
+      "value": 1386.75
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1386.95
+    },
+    {
+      "type": "freeze_start",
+      "value": 1386.95
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1387.15
+    },
+    {
+      "type": "freeze_start",
+      "value": 1447.47
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1447.67
+    },
+    {
+      "type": "freeze_start",
+      "value": 1507.47
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 1507.71
+    },
+    {
+      "type": "freeze_start",
+      "value": 1508.07
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1508.27
+    },
+    {
+      "type": "freeze_start",
+      "value": 1508.27
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1508.47
+    },
+    {
+      "type": "freeze_start",
+      "value": 1522.45
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1522.65
+    },
+    {
+      "type": "freeze_start",
+      "value": 1567.27
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 1567.51
+    },
+    {
+      "type": "freeze_start",
+      "value": 1567.87
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1568.07
+    },
+    {
+      "type": "freeze_start",
+      "value": 1568.07
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1568.27
+    },
+    {
+      "type": "freeze_start",
+      "value": 1568.27
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1568.47
+    },
+    {
+      "type": "freeze_start",
+      "value": 1576.26
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1576.46
+    },
+    {
+      "type": "freeze_start",
+      "value": 1587.36
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1587.56
+    },
+    {
+      "type": "freeze_start",
+      "value": 1627.11
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1627.31
+    },
+    {
+      "type": "freeze_start",
+      "value": 1627.47
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1627.67
+    },
+    {
+      "type": "freeze_start",
+      "value": 1636.1
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1636.3
+    },
+    {
+      "type": "freeze_start",
+      "value": 1667.77
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1667.97
+    },
+    {
+      "type": "freeze_start",
+      "value": 1807.63
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1807.83
+    },
+    {
+      "type": "freeze_start",
+      "value": 1989.02
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1989.22
+    },
+    {
+      "type": "freeze_start",
+      "value": 1990.02
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 1990.22
+    },
+    {
+      "type": "freeze_start",
+      "value": 2048.74
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2048.94
+    },
+    {
+      "type": "freeze_start",
+      "value": 2048.98
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2049.18
+    },
+    {
+      "type": "freeze_start",
+      "value": 2109.06
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.24
+    },
+    {
+      "type": "freeze_end",
+      "value": 2109.3
+    },
+    {
+      "type": "freeze_start",
+      "value": 2121.05
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2121.25
+    },
+    {
+      "type": "freeze_start",
+      "value": 2123.05
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2123.24
+    },
+    {
+      "type": "freeze_start",
+      "value": 2129.64
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2129.84
+    },
+    {
+      "type": "freeze_start",
+      "value": 2130.64
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2130.84
+    },
+    {
+      "type": "freeze_start",
+      "value": 2132.63
+    },
+    {
+      "type": "freeze_duration",
+      "value": 0.2
+    },
+    {
+      "type": "freeze_end",
+      "value": 2132.83
+    }
+  ],
+  "decode_error_lines": [],
+  "filter": "scale 320x180 grayscale; crop y=18..161; freezedetect noise=.001 duration=.2s; exact hashes are reduced images, not full pixels"
+}

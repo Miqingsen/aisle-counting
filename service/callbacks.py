@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 import httpx
+import time
 
 from aisle_count.core.config import settings
 from aisle_count.core.logger import get_logger
@@ -35,7 +36,7 @@ async def send_finish_callback(
         return
     payload: dict[str, Any] = {
         "taskId": platform_task_id,
-        "countActual": int(count_actual),
+        "countActual": abs(int(count_actual)),
         "videoUrl": video_url or "",
         "imgUrls": img_urls or [],
     }
@@ -46,12 +47,15 @@ async def send_finish_callback(
     if error:
         payload["error"] = error
 
-    logger.info("发送回调: URL=%s, data=%s", callback_url, payload)
+    logger.info("发送回调: task_id=%s type=finish URL=%s data=%s", task_id, callback_url, payload)
+    started = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(callback_url, json=payload, headers={"Content-Type": "application/json"})
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.info("回调HTTP完成: task_id=%s type=finish status=%s elapsed_ms=%.1f", task_id, response.status_code, elapsed_ms)
         if response.status_code != 200:
-            logger.error("回调HTTP请求失败: status_code=%s, response=%s", response.status_code, response.text[:200])
+            logger.error("回调HTTP请求失败: task_id=%s status_code=%s, response=%s", task_id, response.status_code, response.text[:200])
             return
         try:
             result = response.json()
@@ -79,12 +83,15 @@ async def send_view_url_callback(task_id: str, view_url: str) -> None:
         logger.info("未配置预览地址回调地址，跳过主动回调: task_id=%s", task_id)
         return
     payload = {"taskId": platform_task_id, "viewUrl": view_url or ""}
-    logger.info("发送预览地址回调: URL=%s, data=%s", callback_url, payload)
+    logger.info("发送回调: task_id=%s type=view URL=%s data=%s", task_id, callback_url, payload)
+    started = time.perf_counter()
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(callback_url, json=payload, headers={"Content-Type": "application/json"})
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        logger.info("回调HTTP完成: task_id=%s type=view status=%s elapsed_ms=%.1f", task_id, response.status_code, elapsed_ms)
         if response.status_code != 200:
-            logger.error("预览地址回调HTTP请求失败: status_code=%s, response=%s", response.status_code, response.text[:200])
+            logger.error("预览地址回调HTTP请求失败: task_id=%s status_code=%s, response=%s", task_id, response.status_code, response.text[:200])
             return
         try:
             result = response.json()

@@ -2,10 +2,13 @@ from __future__ import annotations
 
 from pathlib import Path
 from contextlib import asynccontextmanager
+import time
+from uuid import uuid4
 
 from fastapi import FastAPI, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from service.api.v1.router import api_router
@@ -19,6 +22,24 @@ from service.tasks import get_concurrency_manager, get_emergency_guard, get_memo
 logger = get_logger("app")
 
 
+class RequestTraceMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request, call_next):
+        request_id = request.headers.get("X-Request-ID") or uuid4().hex
+        request.state.request_id = request_id
+        started = time.perf_counter()
+        try:
+            response = await call_next(request)
+            return response
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000
+            status_code = getattr(locals().get("response"), "status_code", 500)
+            logger.info("HTTP请求完成: request_id=%s method=%s path=%s status=%s elapsed_ms=%.1f client=%s",
+                        request_id, request.method, request.url.path, status_code, elapsed_ms,
+                        request.client.host if request.client else "")
+            if 'response' in locals():
+                response.headers["X-Request-ID"] = request_id
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     logger.info("=" * 60)
@@ -28,6 +49,8 @@ async def lifespan(_app: FastAPI):
     logger.info("视频地址: %s", get_video_base_url())
     logger.info("API文档: %s/docs", get_public_base_url())
     logger.info("调试模式: %s", settings.debug)
+    model_path = settings.path(settings.onnx_model_path_1280)
+    logger.info("运行环境: python=%s model=%s model_exists=%s", __import__('sys').version.split()[0], model_path, model_path.is_file())
     logger.info("=" * 60)
 
     emergency_guard = get_emergency_guard()
@@ -72,6 +95,7 @@ app.add_middleware(
     allow_methods=settings.cors_methods,
     allow_headers=settings.cors_headers,
 )
+app.add_middleware(RequestTraceMiddleware)
 app.add_middleware(ApiTokenMiddleware)
 
 video_output_dir = settings.path(settings.video_output_dir)
@@ -109,6 +133,16 @@ def root():
 
 
 app.include_router(api_router, prefix="/api/v1")
+
+# Rokid H.264 ingress is isolated behind a private backend on port 18080.
+# The existing business routes and port configuration remain unchanged.
+try:
+    from server.rokid_proxy import router as rokid_router
+    app.include_router(rokid_router, prefix="/api/v1")
+except ImportError:
+    # The business service can still run when the optional Rokid backend is absent.
+    pass
+
 
 
 if __name__ == "__main__":

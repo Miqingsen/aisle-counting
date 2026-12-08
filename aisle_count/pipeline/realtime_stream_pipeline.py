@@ -5,6 +5,7 @@ from datetime import datetime
 import queue
 import select
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import asdict, dataclass, field
@@ -25,6 +26,25 @@ logger = get_logger("realtime_stream_pipeline")
 
 def tee_escape(value: str) -> str:
     return str(value).replace("\\", "\\\\").replace("|", "\\|")
+
+
+def realtime_writer_outputs(output_path: Path | None, stream_output: str, stream_format: str = "flv") -> list[str]:
+    """Keep recording lossless while the bounded preview queue reconnects independently."""
+    if not stream_output:
+        return ["-movflags", "+faststart", "-y", str(output_path)]
+    slaves = []
+    if output_path is not None:
+        # Recording errors must fail the writer rather than silently lose the result.
+        slaves.append(f"[f=mp4:movflags=+faststart]{tee_escape(str(output_path))}")
+    fifo_options = (
+        "queue_size=60:drop_pkts_on_overflow=1:attempt_recovery=1:"
+        "max_recovery_attempts=0:recovery_wait_time=1:recover_any_error=1:restart_with_keyframe=1"
+    )
+    slaves.append(
+        f"[f=fifo:fifo_format={stream_format or 'flv'}:onfail=ignore:"
+        f"{fifo_options}:format_opts=rw_timeout=5000000]{tee_escape(stream_output)}"
+    )
+    return ["-flags", "+global_header", "-map", "0:v", "-f", "tee", "-y", "|".join(slaves)]
 
 
 @dataclass
@@ -49,6 +69,9 @@ class RealtimeStreamConfig:
     record_stream_play_url: str = ""
     start_time: Any = None
     end_time: Any = None
+    # 仅在检测到目标时写入录像；检测短暂丢失时继续保留一小段尾部。
+    record_only_on_detection: bool = settings.realtime_record_only_on_detection
+    record_detection_grace_frames: int = settings.realtime_record_detection_grace_frames
 
 
 @dataclass
@@ -93,6 +116,7 @@ class RtspFfmpegFrameReader:
         self.rtsp_transport = rtsp_transport or "tcp"
         self.frame_size = self.width * self.height * 3
         self.proc: subprocess.Popen | None = None
+        self.stderr_log = None
         self.stdout_fd: int | None = None
         self.output_buffer = bytearray()
 
@@ -109,13 +133,21 @@ class RtspFfmpegFrameReader:
         if self.vf:
             cmd.extend(["-vf", self.vf])
         cmd.extend(["-f", "rawvideo", "-pix_fmt", "bgr24", "pipe:1"])
-        self.proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL,
-            bufsize=0,
-        )
+        # An unread stderr pipe can fill with decoder errors and stop input
+        # consumption entirely. Keep diagnostics outside the video pipes.
+        self.stderr_log = tempfile.TemporaryFile()
+        try:
+            self.proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=self.stderr_log,
+                stdin=subprocess.DEVNULL,
+                bufsize=0,
+            )
+        except BaseException:
+            self.stderr_log.close()
+            self.stderr_log = None
+            raise
         if self.proc.stdout is None:
             raise PipelineError("failed to open ffmpeg RTSP stdout")
         self.stdout_fd = self.proc.stdout.fileno()
@@ -131,9 +163,11 @@ class RtspFfmpegFrameReader:
         assert self.stdout_fd is not None
         if self.proc.poll() is not None:
             stderr = b""
-            if self.proc.stderr is not None:
+            if self.stderr_log is not None:
                 with contextlib.suppress(Exception):
-                    stderr = self.proc.stderr.read() or b""
+                    self.stderr_log.seek(0, 2)
+                    self.stderr_log.seek(max(0, self.stderr_log.tell() - 8192))
+                    stderr = self.stderr_log.read() or b""
             raise PipelineError(
                 f"ffmpeg RTSP reader exited with code {self.proc.returncode}: "
                 f"{stderr.decode(errors='replace') if stderr else ''}"
@@ -168,6 +202,11 @@ class RtspFfmpegFrameReader:
         except (subprocess.SubprocessError, OSError):
             self.proc.kill()
             self.proc.wait()
+        if self.proc.stdout is not None:
+            self.proc.stdout.close()
+        if self.stderr_log is not None:
+            self.stderr_log.close()
+            self.stderr_log = None
         self.proc = None
         self.stdout_fd = None
         self.output_buffer.clear()
@@ -265,6 +304,7 @@ def run_realtime_stream(
 
     output_path = Path(cfg.output_path) if cfg.output_path else Path()
     writer_proc = None
+    writer_log = None
     write_q: queue.Queue | None = None
     writer_thread: threading.Thread | None = None
     writer_error: list[BaseException] = []
@@ -296,14 +336,14 @@ def run_realtime_stream(
             return dict(profile)
 
     def writer_worker() -> None:
-        nonlocal writer_proc
+        nonlocal writer_proc, writer_log
         assert write_q is not None
         try:
-            if not output_path:
+            if cfg.save_video and not cfg.output_path:
                 raise PipelineError("output_path is required when save_video=True")
             output_path.parent.mkdir(parents=True, exist_ok=True)
             codec = cfg.record_codec or "libx264"
-            cmd = [
+            base_cmd = [
                 "ffmpeg",
                 "-hide_banner",
                 "-loglevel",
@@ -322,56 +362,83 @@ def run_realtime_stream(
                 "-c:v",
                 codec,
             ]
-            if codec == "h264_nvenc":
-                cmd.extend(["-preset", cfg.record_preset, "-cq", str(cfg.record_crf), "-profile:v", "main", "-forced-idr", "1"])
-            else:
-                cmd.extend(["-preset", cfg.record_preset, "-crf", str(cfg.record_crf), "-profile:v", "main"])
-            cmd.extend(["-g", str(max(1, int(cfg.fps * 2))), "-pix_fmt", "yuv420p"])
             if cfg.record_stream_output:
-                cmd.extend(["-flags", "+global_header"])
-                tee_outputs = [
-                    f"[f=mp4:movflags=+faststart:onfail=ignore]{tee_escape(str(output_path))}",
-                    f"[f={cfg.record_stream_format or 'flv'}:onfail=ignore]{tee_escape(cfg.record_stream_output)}",
-                ]
-                cmd.extend(["-map", "0:v", "-f", "tee", "|".join(tee_outputs)])
+                # Emit frames promptly; long encoder buffering can trip SRS's publish timeout.
+                base_cmd.extend(["-bf", "0"])
+                if codec == "libx264":
+                    base_cmd.extend(["-tune", "zerolatency"])
+            if codec == "h264_nvenc":
+                base_cmd.extend(["-preset", cfg.record_preset, "-cq", str(cfg.record_crf), "-profile:v", "main", "-forced-idr", "1"])
             else:
-                cmd.extend(["-movflags", "+faststart", "-y", str(output_path)])
-            writer_proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                bufsize=0,
-            )
-            if writer_proc.stdin is None:
-                raise PipelineError(f"failed to open ffmpeg writer: {output_path}")
-            set_profile(record_codec=codec, record_stream_output=cfg.record_stream_output)
+                base_cmd.extend(["-preset", cfg.record_preset, "-crf", str(cfg.record_crf), "-profile:v", "main"])
+            base_cmd.extend(["-g", str(max(1, int(cfg.fps * 2))), "-pix_fmt", "yuv420p"])
+            segment_index = 0
+            def close_writer() -> None:
+                nonlocal writer_proc, writer_log
+                if writer_proc is None:
+                    return
+                if writer_proc.stdin:
+                    writer_proc.stdin.close()
+                writer_proc.wait()
+                returncode = writer_proc.returncode
+                writer_log.seek(0, 2)
+                writer_log.seek(max(0, writer_log.tell() - 8192))
+                stderr = writer_log.read().decode(errors="replace")
+                writer_log.close()
+                writer_log = None
+                writer_proc = None
+                if returncode != 0:
+                    raise PipelineError(f"ffmpeg writer failed with code {returncode}: {stderr}")
+                if stderr:
+                    logger.warning("realtime writer diagnostics: %s", stderr)
+            def open_writer() -> None:
+                nonlocal writer_proc, writer_log, segment_index
+                segment_index += 1
+                segment_path = output_path if segment_index == 1 else output_path.with_name(f"{output_path.stem}_segment_{segment_index:03d}{output_path.suffix}")
+                cmd = list(base_cmd)
+                cmd.extend(realtime_writer_outputs(segment_path if cfg.save_video else None, cfg.record_stream_output, cfg.record_stream_format))
+                # Recovery diagnostics must not fill a stderr pipe and stall recording.
+                writer_log = tempfile.TemporaryFile()
+                writer_proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=writer_log, bufsize=0)
+                if writer_proc.stdin is None:
+                    raise PipelineError(f"failed to open ffmpeg writer: {segment_path}")
+                set_profile(record_codec=codec, record_stream_output=cfg.record_stream_output, segment_count=segment_index)
             while True:
-                frame = write_q.get()
-                if frame is None:
+                item = write_q.get()
+                if item is None:
+                    close_writer()
                     break
+                if isinstance(item, str) and item == "close":
+                    close_writer()
+                    continue
+                frame = item
+                if writer_proc is None:
+                    open_writer()
                 if frame.shape[1] != cfg.decode_width or frame.shape[0] != cfg.decode_height:
                     frame = resize_full_frame_to_size(frame, cfg.decode_width, cfg.decode_height)
                 t_write = time.perf_counter()
                 writer_proc.stdin.write(np.ascontiguousarray(frame).tobytes())
                 add_profile("writer_write_ms", (time.perf_counter() - t_write) * 1000.0)
                 set_profile(writer_frames=int(snapshot_profile().get("writer_frames", 0) or 0) + 1, writer_q_size=write_q.qsize())
-            writer_proc.stdin.close()
-            stderr = writer_proc.stderr.read() if writer_proc.stderr is not None else b""
-            writer_proc.wait()
-            if writer_proc.returncode != 0:
-                raise PipelineError(
-                    f"ffmpeg writer failed with code {writer_proc.returncode}: "
-                    f"{stderr.decode(errors='replace') if stderr else ''}"
-                )
         except BaseException as exc:
             writer_error.append(exc)
             set_profile(writer_error=repr(exc))
 
-    if cfg.save_video:
+    if cfg.save_video or cfg.record_stream_output:
         write_q = queue.Queue(maxsize=max(1, int(cfg.writer_queue_size)))
         writer_thread = threading.Thread(target=writer_worker, name="RealtimeVideoWriter", daemon=True)
         writer_thread.start()
+
+    def enqueue_video(item: Any) -> None:
+        assert write_q is not None
+        while True:
+            if writer_error:
+                raise PipelineError(f"realtime writer failed: {writer_error[0]}")
+            try:
+                write_q.put(item, timeout=0.2)
+                return
+            except queue.Full:
+                continue
 
     from aisle_count.engine import CountingEngine
 
@@ -406,6 +473,7 @@ def run_realtime_stream(
     frame_idx = 0
     started = time.perf_counter()
     first_processed_at: float | None = None
+    detection_grace_left = 0
     try:
         while True:
             t_get = time.perf_counter()
@@ -421,7 +489,7 @@ def run_realtime_stream(
                 frame = resize_full_frame_to_size(frame, cfg.decode_width, cfg.decode_height)
                 add_profile("resize_ms", (time.perf_counter() - t_resize) * 1000.0)
             t_engine = time.perf_counter()
-            canvas, stats, _ = engine.process_frame(frame, skip_draw=not cfg.save_video)
+            canvas, stats, _ = engine.process_frame(frame, skip_draw=write_q is None)
             add_profile("engine_ms", (time.perf_counter() - t_engine) * 1000.0)
             engine_profile = engine.get_last_profile()
             current_profile = snapshot_profile()
@@ -439,10 +507,22 @@ def run_realtime_stream(
                 profile=current_profile,
             )
             if on_frame is not None:
-                on_frame(result, canvas if cfg.save_video else None)
+                on_frame(result, canvas if write_q is not None else None)
             if write_q is not None:
+                if cfg.record_only_on_detection:
+                    detected = int(stats.total_tracked or 0) > 0
+                    if detected:
+                        detection_grace_left = max(0, int(cfg.record_detection_grace_frames))
+                    elif detection_grace_left > 0:
+                        detection_grace_left -= 1
+                    if not detected and detection_grace_left <= 0:
+                        if snapshot_profile().get("recording_active", False):
+                            enqueue_video("close")
+                        set_profile(recording_active=False)
+                        continue
+                    set_profile(recording_active=True)
                 t_put = time.perf_counter()
-                write_q.put(canvas)
+                enqueue_video(canvas)
                 add_profile("writer_put_wait_ms", (time.perf_counter() - t_put) * 1000.0)
                 set_profile(writer_q_size=write_q.qsize())
             set_profile(processed_frames=frame_idx, frame_q_size=frame_q.qsize())
@@ -477,13 +557,20 @@ def run_realtime_stream(
         if reader_thread.is_alive():
             reader_thread.join(timeout=2.0)
         if write_q is not None:
-            write_q.put(None)
+            while writer_thread is not None and writer_thread.is_alive():
+                try:
+                    write_q.put(None, timeout=0.2)
+                    break
+                except queue.Full:
+                    continue
         if writer_thread is not None:
             writer_thread.join(timeout=30.0)
         if writer_proc is not None and writer_proc.poll() is None:
             with contextlib.suppress(Exception):
                 writer_proc.kill()
                 writer_proc.wait()
+        if writer_log is not None:
+            writer_log.close()
         if reader is not None:
             reader.close()
         stats = engine.get_stats()

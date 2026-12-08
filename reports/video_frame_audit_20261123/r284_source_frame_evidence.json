@@ -1,0 +1,102 @@
+{
+  "frame_first": 16319,
+  "frame_last": 16342,
+  "frames": [
+    {
+      "pts": 58666410,
+      "hash": "d86422c4038dc0a7d674046d5eca9152"
+    },
+    {
+      "pts": 58670010,
+      "hash": "9b1bbaba3beb1bcaab89871ca0259028"
+    },
+    {
+      "pts": 58673610,
+      "hash": "17e9f5f1f073d47745499e95ed62572a"
+    },
+    {
+      "pts": 58677210,
+      "hash": "5370aaa314f9430c639061f0e1d544e2"
+    },
+    {
+      "pts": 58680810,
+      "hash": "039f4d5ed382897788ab3d7b52832fc7"
+    },
+    {
+      "pts": 58684410,
+      "hash": "f92462cc730d2251ea597f4730bd2ac9"
+    },
+    {
+      "pts": 58688010,
+      "hash": "eec843d3d22ceb4461f965036629fb24"
+    },
+    {
+      "pts": 58691610,
+      "hash": "50ed357caf8b91feb2c5ac373ca8f395"
+    },
+    {
+      "pts": 58695210,
+      "hash": "87984d745b1395c10021842752a6348c"
+    },
+    {
+      "pts": 58698810,
+      "hash": "6f706c535958c3fb373ff1b4d7a95b17"
+    },
+    {
+      "pts": 58702410,
+      "hash": "29eb2bd3018b90f4ceceed7aaee8c296"
+    },
+    {
+      "pts": 58706010,
+      "hash": "bac0a6a5970144591497f700e9ceb3ef"
+    },
+    {
+      "pts": 58709610,
+      "hash": "d192a49600eeec6c49e336bc09122bc0"
+    },
+    {
+      "pts": 58713210,
+      "hash": "0bc3e48e2e835cae3007dfe1e169eab8"
+    },
+    {
+      "pts": 58716720,
+      "hash": "4fe0a6b95ffad971c3b74e039adb2ac4"
+    },
+    {
+      "pts": 58720320,
+      "hash": "4e4311692481ab2d1a97afc74c41cc55"
+    },
+    {
+      "pts": 58723920,
+      "hash": "c0e2cb296feffface1ae10e8b1a7cb8c"
+    },
+    {
+      "pts": 58727520,
+      "hash": "a10200fc44bf088ef24ffae0d05e1b4e"
+    },
+    {
+      "pts": 58731120,
+      "hash": "2ff26f370d89a0bef8c7ca51c1feb01f"
+    },
+    {
+      "pts": 58734720,
+      "hash": "82ee910ce24d92725d61ff180792f951"
+    },
+    {
+      "pts": 58738320,
+      "hash": "e42c03b97e39630bdc08909d5306692e"
+    },
+    {
+      "pts": 58741920,
+      "hash": "69e3c15f546aacbac039c3a6c5fcea7d"
+    },
+    {
+      "pts": 58745520,
+      "hash": "28586b3221aaf1496f7d4c0bdad0281d"
+    },
+    {
+      "pts": 58749120,
+      "hash": "4af37b6125cf2b69869873e171ed6454"
+    }
+  ]
+}

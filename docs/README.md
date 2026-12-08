@@ -12,6 +12,7 @@
 6. `02_架构与实现/01_项目结构和分层.md`
 7. `03_运维与测试/04_常见问题排障.md`
 8. `03_运维与测试/05_公网鉴权与清理.md`
+9. `03_运维与测试/06_画面猪只数量峰值分析.md`
 
 ## 文档结构
 
@@ -32,6 +33,17 @@ docs/
     03_历史视频异步流水线.md
     04_实时RTSP流水线.md
     05_配置说明.md
+    06_技术架构总图.md
+  images/
+    architecture_layers.png     分层架构图·八层(生成物)
+    flow_e2e.png                端到端链路流程图(生成物)
+    flow_service_internal.png   GPU 服务内部处理流程图(生成物)
+    architecture_simple.png     技术架构分层总览·简版(生成物)
+    architecture_overview.png   技术架构分层总览·详细版(生成物)
+    flow_diagrams.py            流程图绘制脚本
+    draw_architecture.py        详细版分层图绘制脚本
+    draw_architecture_simple.py 简版分层图绘制脚本
+    fonts/                      Noto Sans CJK 字体(绘图用)
   03_运维与测试/
     01_启动和环境.md
     02_本地回归测试.md
